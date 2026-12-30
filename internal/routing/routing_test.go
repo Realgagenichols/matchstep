@@ -231,8 +231,8 @@ func visit(t *testing.T, vs *istio.VirtualService, rng *rand.Rand, cookies strin
 	return chosen.Destination.Host, cookies
 }
 
-func shiftingTo(stable, candidate string, release int64, weight int32, steps ...int32) Input {
-	return Input{Group: "shop", Namespace: "default", Weight: weight, Steps: steps, Release: release,
+func shiftingTo(stable, candidate string, release int, weight int32, past ...int32) Input {
+	return Input{Group: "shop", Namespace: "default", Weight: weight, PastWeights: past, Release: fmt.Sprintf("uid-%d", release),
 		Stable: rev(stable, "web", "web", "orders"), Candidate: rev(candidate, "web", "web", "orders"),
 		Gateways: []string{"public"}, Hosts: []string{"shop.example"}}
 }
@@ -249,8 +249,8 @@ func TestWeightIsAShareOfCustomers(t *testing.T) {
 		for _, steps := range [][]int32{{10, 50, 100}, {5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 100}, {1, 99, 100}} {
 			rng := rand.New(rand.NewPCG(1, 2))
 			cookies, was := make([]string, customers), make([]string, customers)
-			for _, w := range steps {
-				vs := rules(shiftingTo("a", "b", 7, w, steps...))
+			for step, w := range steps {
+				vs := rules(shiftingTo("a", "b", 7, w, steps[:step]...))
 				moved := 0
 				for i := range customers {
 					// Every third customer stays away for every other step.
@@ -303,8 +303,8 @@ func TestCookiesAreForOneRelease(t *testing.T) {
 			{"stayed, then another candidate", shiftingTo("a", "d", 8, 10), stayed, map[string]int32{"web-a": 90, "web-d": 10}},
 			{"moved, group made anew", shiftingTo("a", "d", 7, 10), moved, map[string]int32{"web-a": 90, "web-d": 10}},
 			{"moved, weight at zero", shiftingTo("a", "b", 7, 0), moved, map[string]int32{"web-a": 100}},
-			{"stayed, everyone moves", shiftingTo("a", "b", 7, 100, 10, 100), stayed, map[string]int32{"web-b": 100}},
-			{"step no longer in the spec", shiftingTo("a", "b", 7, 50, 20, 50), stayed, map[string]int32{"web-a": 50, "web-b": 50}},
+			{"stayed, everyone moves", shiftingTo("a", "b", 7, 100, 10), stayed, map[string]int32{"web-b": 100}},
+			{"stayed, next step draws the rest", shiftingTo("a", "b", 7, 50, 10), stayed, map[string]int32{"web-a": 50, "web-b": 40}},
 			{"among other cookies", shiftingTo("a", "b", 7, 10), "x=1; " + moved + "; y=2", map[string]int32{"web-b": 100}},
 			{"longer value", shiftingTo("a", "b", 7, 10), moved + "2", fresh},
 			{"longer name", shiftingTo("a", "b", 7, 10), "x" + moved, fresh},

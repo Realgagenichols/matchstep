@@ -154,7 +154,8 @@ func (s *site) load(name, inject, targets string, env ...corev1.EnvVar) {
 	s.create(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "load-" + name, Namespace: s.ns, Labels: labels,
 			Annotations: map[string]string{"traffic.sidecar.istio.io/excludeInboundPorts": "9090"}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		// Never restarted, because a restart would forget what went wrong.
+		Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{
 			Name: "app", Image: demoImage, ImagePullPolicy: corev1.PullNever, Args: []string{"load"},
 			Env: append(env, corev1.EnvVar{Name: "TARGETS", Value: targets}),
 		}}},
@@ -268,7 +269,9 @@ func TestReleaseUnderLoad(t *testing.T) {
 	s := newSite(t, settings(10, 10, 50, 100))
 	// Browsers: the same doors, but these customers keep their cookies.
 	s.load("browser", "true", "customers=http://web:8080,gateway=http://istio-ingressgateway.istio-system|"+s.ns+".example.com",
-		corev1.EnvVar{Name: "COOKIES", Value: "true"})
+		corev1.EnvVar{Name: "COOKIES", Value: "true"}, corev1.EnvVar{Name: "CUSTOMERS", Value: "40"},
+		// Visits of 20 seconds, so that most customers live through a change of step.
+		corev1.EnvVar{Name: "VISIT", Value: "40"}, corev1.EnvVar{Name: "PAUSE", Value: "500ms"})
 	s.eventually("browsers", func() bool { return s.stats("browser")["gateway"].Versions["v1"] > 20 })
 	s.release("v2")
 	s.eventually("candidate pods", func() bool {
@@ -282,12 +285,12 @@ func TestReleaseUnderLoad(t *testing.T) {
 	for _, target := range []string{"customers", "gateway"} {
 		was, now := at[target].Versions, s.must("mesh")[target].Versions
 		v1, v2 := now["v1"]-was["v1"], now["v2"]-was["v2"]
-		if share := 100 * float64(v2) / float64(v1+v2); share < 4 || share > 18 {
+		if share := 100 * float64(v2) / float64(max(v1+v2, 1)); share < 4 || share > 18 {
 			t.Errorf("%s: %.1f%% of traffic on v2 at weight 10 (%d of %d)", target, share, v2, v1+v2)
 		}
 	}
 	s.waitWeight(50)
-	time.Sleep(2 * time.Second) // let the rules spread and visits from the last step end
+	time.Sleep(2 * time.Second) // let the rules spread
 	was := s.must("browser")
 	time.Sleep(7 * time.Second)
 	now, v1, v2 := s.must("browser"), 0, 0
@@ -296,7 +299,7 @@ func TestReleaseUnderLoad(t *testing.T) {
 		v2 += now[target].Versions["v2"] - was[target].Versions["v2"]
 	}
 	t.Logf("cookie-keeping customers at 50%%: %d requests on v1, %d on v2", v1, v2)
-	// Drawing on every request would put about 90% of a ten-request visit on v2.
+	// Drawing on every request would put nearly all of a forty-request visit on v2.
 	if share := 100 * float64(v2) / float64(max(v1+v2, 1)); share < 25 || share > 75 {
 		t.Errorf("%.0f%% of cookie-keeping customers' requests on v2 at weight 50", share)
 	}

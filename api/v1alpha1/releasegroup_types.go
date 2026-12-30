@@ -194,6 +194,10 @@ type ReleaseGroupStatus struct {
 	// Release counts the releases started, including retries. Customers' cookies carry it.
 	// +optional
 	Release int64 `json:"release,omitempty"`
+	// PastWeights are the weights this release held before the current one.
+	// +optional
+	// +listType=atomic
+	PastWeights []int32 `json:"pastWeights,omitempty"`
 	// Weight is the percentage of entry traffic assigned to the candidate.
 	// +optional
 	Weight int32 `json:"weight"`

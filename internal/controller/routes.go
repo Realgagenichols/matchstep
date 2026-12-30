@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -170,10 +171,9 @@ func wantedRoutes(group *releasev1alpha1.ReleaseGroup, revisions live) (map[stri
 	}
 	in := routing.Input{Group: group.Name, Namespace: group.Namespace, Weight: group.Status.Weight,
 		Stable: pick(group.Status.StableRevision), Candidate: pick(group.Status.CandidateRevision), Retiring: pick(group.Status.RetiringRevision)}
-	in.Release = group.Status.Release
-	for _, step := range group.Spec.Rollout.Steps {
-		in.Steps = append(in.Steps, step.Weight)
-	}
+	// The count starts over if the group is deleted and made again; the UID does not.
+	in.Release = fmt.Sprintf("%.8s-%d", group.UID, group.Status.Release)
+	in.PastWeights = group.Status.PastWeights // not the spec's steps, which may have been edited since
 	if group.Spec.Ingress != nil {
 		in.Gateways, in.Hosts = group.Spec.Ingress.Gateways, group.Spec.Ingress.Hosts
 	}

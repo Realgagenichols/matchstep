@@ -34,9 +34,9 @@ podmap's angle: no app changes, one resource, and a measured demonstration.
 
 **Go with controller-runtime.** The standard stack for controllers, and what a reviewer in this field expects.
 
-**A cookie records where each customer is.** The first design pinned only those who had reached the candidate and drew everyone else on every request. A customer making 20 requests at a 10% step then has an 88% chance of being moved, so the steps meant little. Now each customer is drawn once per step. Someone held on stable since step *p* is drawn at step *w* with odds (w−p) to (100−w), which brings all customers together to exactly *w*, whatever the steps. The cost is one more rule per earlier step.
+**A cookie records where each customer is.** The first design pinned only those who had reached the candidate and drew everyone else on every request. A customer making 20 requests at a 10% step then has an 88% chance of being moved, so the steps meant little. Now each customer is drawn once per step. Someone held on stable since step *p* is drawn at step *w* with odds (w−p) to (100−w), which brings all customers together to exactly *w*, whatever the steps. The weights already held are recorded in status, because the steps in the spec can be edited meanwhile. The cost is one more rule per earlier step.
 
-**The cookie names the release, not just the revision.** A retry of a failed revision has the same hash, and old cookies would send returning customers straight back to it. `status.release` counts every start. A browser that opens the site with several requests at once can receive two cookies; the last one wins.
+**The cookie names the release, not just the revision.** A retry of a failed revision has the same hash, and old cookies would send returning customers straight back to it. `status.release` counts every start, and part of the group's UID covers a group that is deleted and made again. A browser that opens the site with several requests at once can receive two cookies; the last one wins.
 
 **The demo's plain side is a good one.** It shares the mesh and has readiness probes and graceful shutdown, so its failures come only from versions meeting. The run fails if nothing breaks there.
 

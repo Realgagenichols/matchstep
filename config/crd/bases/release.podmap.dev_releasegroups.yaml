@@ -4156,6 +4156,12 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              pastWeights:
+                items:
+                  format: int32
+                  type: integer
+                type: array
+                x-kubernetes-list-type: atomic
               phase:
                 enum:
                 - Preparing

@@ -33,6 +33,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,8 +51,6 @@ const (
 	callerVersion = "X-Demo-Version"
 	// mismatch marks an answer that failed because two versions met. It survives being passed up the chain.
 	mismatch = "version mismatch"
-	// visit is how many requests one customer makes before a new one takes over.
-	visit = 10
 )
 
 func main() {
@@ -198,8 +197,26 @@ type Stats struct {
 }
 
 // load reads TARGETS (comma separated name=url or name=url|host) and serves Stats by name on :9090.
-// With COOKIES=true, customers keep the cookies they are given for the length of their visit.
+// With COOKIES=true, customers keep the cookies they are given for the length of their visit. CUSTOMERS is
+// how many visit each target at a time, VISIT how many requests each makes, and PAUSE the time between them.
 func load() error {
+	customers, visit, pause := 4, 10, 40*time.Millisecond
+	var errs [3]error
+	if v := os.Getenv("CUSTOMERS"); v != "" {
+		customers, errs[0] = strconv.Atoi(v)
+	}
+	if v := os.Getenv("VISIT"); v != "" {
+		visit, errs[1] = strconv.Atoi(v)
+	}
+	if v := os.Getenv("PAUSE"); v != "" {
+		pause, errs[2] = time.ParseDuration(v)
+	}
+	if err := errors.Join(errs[:]...); err != nil {
+		return err
+	}
+	if visit < 1 || pause <= 0 {
+		return errors.New("VISIT and PAUSE must be positive")
+	}
 	var mu sync.Mutex
 	stats := map[string]*Stats{}
 	for target := range strings.SplitSeq(os.Getenv("TARGETS"), ",") {
@@ -210,9 +227,9 @@ func load() error {
 		url, host, _ := strings.Cut(address, "|")
 		s := &Stats{Versions: map[string]int{}}
 		stats[name] = s
-		for range 4 {
+		for range customers {
 			go func() {
-				tick := time.Tick(40 * time.Millisecond)
+				tick := time.Tick(pause)
 				for {
 					customer := *plain
 					if os.Getenv("COOKIES") == "true" {

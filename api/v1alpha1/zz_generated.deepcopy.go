@@ -191,6 +191,11 @@ func (in *ReleaseGroupStatus) DeepCopyInto(out *ReleaseGroupStatus) {
 			(*out)[key] = val
 		}
 	}
+	if in.PastWeights != nil {
+		in, out := &in.PastWeights, &out.PastWeights
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
 	if in.Members != nil {
 		in, out := &in.Members, &out.Members
 		*out = make([]MemberStatus, len(*in))

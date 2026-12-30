@@ -55,9 +55,10 @@ type Input struct {
 	Retiring  *Revision
 	// Weight is the percentage of entry traffic for Candidate.
 	Weight int32
-	// Steps are the weights of the rollout. Release is different for every release, retries included.
-	Steps   []int32
-	Release int64
+	// PastWeights are the weights this release held before.
+	PastWeights []int32
+	// Release is different for every release, retries included.
+	Release string
 	// Gateways and Hosts are where customers arrive, if not from inside the mesh.
 	Gateways []string
 	Hosts    []string
@@ -164,11 +165,9 @@ func (in Input) returning(stableEntry, candidateEntry string) []*istio.HTTPRoute
 		{Match: recall(in.cookie(100)), Route: []*istio.HTTPRouteDestination{in.Candidate.to(candidateEntry)}},
 		{Match: recall(in.cookie(in.Weight)), Route: []*istio.HTTPRouteDestination{in.stable(stableEntry)}},
 	}
-	for _, step := range in.Steps {
-		if step > 0 && step < in.Weight {
-			rules = append(rules, &istio.HTTPRoute{
-				Match: recall(in.cookie(step)), Route: in.draw(stableEntry, candidateEntry, step)})
-		}
+	for _, w := range in.PastWeights {
+		rules = append(rules, &istio.HTTPRoute{
+			Match: recall(in.cookie(w)), Route: in.draw(stableEntry, candidateEntry, w)})
 	}
 	return rules
 }
@@ -180,7 +179,7 @@ func (in Input) cookie(weight int32) string {
 	if weight == 100 {
 		place = "candidate"
 	}
-	return fmt.Sprintf("podmap-%s=%d.%s.%s", in.Group, in.Release, in.Candidate.Name, place)
+	return fmt.Sprintf("podmap-%s=%s.%s.%s", in.Group, in.Release, in.Candidate.Name, place)
 }
 
 // remember adds the cookie next to any the application sets. It ends with the browser session.

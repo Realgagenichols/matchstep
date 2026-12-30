@@ -133,6 +133,12 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 	status.Members = memberStatuses(saw.deployments)
 	switch {
 	case after.Candidate == "" || after.Candidate != before.Candidate:
+		status.PastWeights = nil
+	case after.Weight != before.Weight && before.Weight > 0:
+		status.PastWeights = append(status.PastWeights, before.Weight)
+	}
+	switch {
+	case after.Candidate == "" || after.Candidate != before.Candidate:
 		status.HealthyReplicas = nil
 	case saw.candidateReady:
 		status.HealthyReplicas = map[string]int32{}

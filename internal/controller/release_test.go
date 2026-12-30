@@ -494,7 +494,8 @@ func TestRetryDoesNotHonourOldCookies(t *testing.T) {
 	}
 	b := w.release(image(0, "web:v2"))
 	w.makeAvailable("shop", b)
-	first := "podmap-shop=2." + b + "."
+	cookie := func(release int) string { return fmt.Sprintf("podmap-shop=%.8s-%d.%s.", w.get("shop").UID, release, b) }
+	first := cookie(2)
 	w.eventually("cookies for the first try", func() bool {
 		return strings.Contains(rules(), first+"candidate; Path") && strings.Contains(rules(), first+"stable-50; Path")
 	})
@@ -508,8 +509,34 @@ func TestRetryDoesNotHonourOldCookies(t *testing.T) {
 		t.Fatalf("not a retry: %s, then %s", b, again)
 	}
 	w.makeAvailable("shop", b)
-	w.eventually("cookies for the retry", func() bool { return strings.Contains(rules(), "podmap-shop=3."+b+".candidate; Path") })
+	w.eventually("cookies for the retry", func() bool { return strings.Contains(rules(), cookie(3)+"candidate; Path") })
 	if strings.Contains(rules(), first) {
 		t.Error("cookies from the failed try still count")
 	}
+	if got := w.get("shop").Status.PastWeights; len(got) != 0 {
+		t.Errorf("the retry starts with weights %v from the failed try", got)
+	}
+}
+
+// S1: customers held at a step that is then edited out of the spec are still drawn with the right odds.
+func TestEditedStepsKeepTheirCustomers(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	g := w.group("shop", "web")
+	g.Spec.Rollout.Steps = steps(time.Second, 10, 100)
+	w.install(g)
+	b := w.release(image(0, "web:v2"))
+	w.makeAvailable("shop", b)
+	w.waitWeight(10)
+	w.edit("shop", func(g *group) { g.Spec.Rollout.Steps = steps(time.Minute, 20, 50, 100) })
+	w.edit("shop", func(g *group) { g.Spec.Rollout.Steps[0].Pause = &metav1.Duration{Duration: time.Second} })
+	w.waitWeight(50)
+	if got := w.get("shop").Status.PastWeights; !slices.Equal(got, []int32{10, 20}) {
+		t.Errorf("past weights = %v, want 10 and 20", got)
+	}
+	w.eventually("rules for both", func() bool {
+		vs, err := w.route("podmap-web")
+		spec := fmt.Sprint(vs.Object["spec"])
+		return err == nil && strings.Contains(spec, "stable-10(") && strings.Contains(spec, "stable-20(")
+	})
 }
