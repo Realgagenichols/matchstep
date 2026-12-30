@@ -182,6 +182,9 @@ func load() error {
 }
 
 func (s *Stats) add(hops []Hop, err error) {
+	if s.Total == 0 && err != nil {
+		return // a new Service takes a moment to lead anywhere; count from the first good answer
+	}
 	s.Total++
 	if err != nil || len(hops) == 0 {
 		s.Failed++

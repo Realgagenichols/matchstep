@@ -16,7 +16,9 @@ podmap's angle: no app changes, one resource, and a measured demonstration.
 
 **One Service per member per revision, not Istio subsets.** The usual approach puts all versions behind one Service and splits them with DestinationRule subsets. Callers without a proxy ignore subsets and would reach unready candidates. Here the main Service selects only the stable revision, so that caller gets stable too, and there is one kind of Istio object instead of two. The cost is more Services.
 
-**Every live revision is stored in a ControllerRevision.** Rollback depends on the old revision, but the spec only describes the new one. The snapshot lets podmap rebuild and route to a revision the spec no longer mentions. It also outranks the spec for running pods, for example on ports.
+**Every live revision is stored in a ControllerRevision.** Rollback depends on the old revision, but the spec only describes the new one. The snapshot lets podmap rebuild and route to a revision the spec no longer mentions. It also outranks the spec for running pods, for example on ports. If a snapshot is lost, it is rebuilt from the revision's Deployments, which carry the port and entry as annotations.
+
+**Holds check the cluster, not the plan.** Every wait counts time only while the live VirtualServices and Services match what status calls for, so a refused change cannot pass for a finished one. Only objects that lead to the stable revision or the candidate count, because waiting for the retiring one could block a rollback forever.
 
 **Every hold restarts while the rules in the cluster are not the intended ones.** Waiting five seconds for propagation means nothing if the update was refused.
 

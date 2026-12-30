@@ -49,6 +49,10 @@ The system SHALL derive one revision from the entry and all member pod templates
 - WHEN only a replica count changes
 - THEN the revision is unchanged and the existing Deployments are scaled
 
+##### Scenario: Scaling together with a release
+- WHEN one edit changes an image and lowers a replica count
+- THEN the lower count applies to the new revision, and the old one keeps its pods until it is removed
+
 #### R3: First install
 The system SHALL deploy a group with no stable revision directly, sending it all traffic once every member is ready.
 
@@ -68,6 +72,11 @@ While two revisions exist, a group pod's call to another member SHALL reach only
 ##### Scenario: Caller outside the group
 - WHEN a workload outside the group calls a non-entry member during a rollout
 - THEN a stable pod answers, even if the caller has no Istio proxy
+
+##### Scenario: Member missing from the caller's revision
+- GIVEN a member that only the other revision has
+- WHEN a group pod calls it
+- THEN the call gets a 503 rather than an answer from the other revision
 
 #### R5: Hold traffic until the whole candidate is ready
 The candidate SHALL receive no entry traffic until every member has its full replica count available and its routing rules are in place.
@@ -96,6 +105,10 @@ The system SHALL add routing targets before referencing them, and stop referenci
 - WHEN a rollout completes
 - THEN no entry traffic is routed to the old revision when its Deployments are deleted, that happens only after a drain period, and its Services outlive its pods
 
+##### Scenario: Refused change
+- WHEN the API server refuses a change to a routing rule or Service that leads to a revision in use
+- THEN the rollout holds, no pod that may still get traffic is deleted, the other changes still go through, and status names the refusal
+
 #### R8: Roll back as a unit
 The system SHALL return all traffic to stable and remove every candidate Deployment if the candidate misses its ready deadline or loses availability during the shift. It SHALL NOT retry the failed revision until a pod template or rollout setting changes; scaling SHALL NOT trigger a retry.
 
@@ -107,6 +120,15 @@ The system SHALL return all traffic to stable and remove every candidate Deploym
 ##### Scenario: Never ready
 - WHEN a candidate member never becomes ready
 - THEN the group rolls back and no request was ever served by the candidate
+
+##### Scenario: Scaling up mid-shift
+- WHEN a replica count is raised while the candidate has traffic
+- THEN the current step holds until the new pods are available, and this is not a failure
+
+##### Scenario: Lost records
+- GIVEN a revision's stored snapshot was deleted
+- WHEN the candidate fails or the spec is reverted
+- THEN all traffic still returns to stable
 
 #### R9: Change during a rollout
 If the spec changes mid-rollout, the system SHALL abandon the current candidate before starting the next. At most two revisions SHALL serve traffic at any time. Reverting to the stable spec SHALL act as a manual rollback.

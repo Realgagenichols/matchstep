@@ -4,7 +4,7 @@ Release dependent Kubernetes services together, in any order.
 
 When services depend on each other, a normal rolling update briefly lets new pods call old ones and old pods call new ones. The usual fix is to deploy them one at a time, in the right order. podmap treats the services as one unit instead: new pods call only new pods, old pods call only old pods, and customers move across once the whole new set is ready.
 
-In the end-to-end tests, two releases under load served about 49,000 requests with none failed and none answered by a mix of versions, while the controller was killed halfway through one of them. With one service's routing rules removed, the same load does report mixed answers.
+In the end-to-end tests, two releases under load served about 34,000 requests with none failed and none answered by a mix of versions, while the controller was killed halfway through one of them. With one service's routing rules removed, the same load does report mixed answers.
 
 > **Status: milestone 2 of 3.** Still to come: a one-command demo against a plain rolling update, and sticky sessions.
 
@@ -74,7 +74,11 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 - Istio in sidecar mode is required. podmap asks for the sidecar itself and refuses to send traffic to pods without one.
 - Matching ends at a service outside the group: if it calls back in, it gets the stable revision.
 - If a new version breaks after it gets traffic, its share of requests can fail until podmap rolls back (10 seconds by default).
-- A release temporarily runs two full sets of pods.
+- If podmap itself crashes, nothing rolls back until its replacement takes over, which can take 15 to 20 seconds. Traffic keeps flowing as it was. A planned restart hands over in under a second.
+- A release temporarily runs two full sets of pods. Lowering a replica count in the same edit affects only the new set.
+- Raising a replica count during a release pauses it until the new pods are up, however long that takes.
+- Changes made by hand to a Deployment that podmap created are not detected or undone. Change the `ReleaseGroup` instead.
+- The API is not released yet. There is no upgrade path between milestones; delete and recreate your groups.
 - Both versions share the same databases and queues. podmap does not help with schema migrations.
 - A member's port cannot change while its pods are running. To move ports, add a member with a new name.
 - Resource quantities may use exponents of at most two digits, such as `1e3`.
