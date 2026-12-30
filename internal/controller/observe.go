@@ -19,11 +19,14 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
 	"github.com/Realgagenichols/podmap/internal/routing"
@@ -170,7 +173,26 @@ func (r *ReleaseGroupReconciler) retiringGone(ctx context.Context, group *releas
 		}
 	}
 	pods, err := r.podsOf(ctx, group, group.Status.RetiringRevision)
-	return len(pods) == 0, err
+	if err != nil || slices.ContainsFunc(pods, func(p corev1.Pod) bool { return mayStillRun(&p, time.Now()) }) {
+		return false, err
+	}
+	if len(pods) > 0 {
+		logf.FromContext(ctx).Info("gave up waiting for pods that never confirmed they stopped",
+			"revision", group.Status.RetiringRevision, "pods", len(pods))
+	}
+	return true, nil
+}
+
+// lostPodGrace is how long after its shutdown deadline a pod is given up on.
+const lostPodGrace = 30 * time.Second
+
+// mayStillRun is false for a pod that should have been gone for a while. When a node dies, its pods stay
+// listed until someone removes the node, and waiting for that would block every later release. Traffic
+// left these pods before they were deleted. If the node was only cut off and they still run, the routing
+// rules refuse their calls once their revision is out of use.
+func mayStillRun(p *corev1.Pod, now time.Time) bool {
+	// The deletion timestamp already includes the pod's own grace period.
+	return p.DeletionTimestamp.IsZero() || now.Before(p.DeletionTimestamp.Add(lostPodGrace))
 }
 
 func inMesh(p *corev1.Pod) bool {

@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
@@ -688,5 +689,36 @@ func TestScalingUpDoesNotHideALostService(t *testing.T) {
 	w.waitPhase("shop", failed)
 	if got := w.split("web"); got != "web-"+a+":100" {
 		t.Errorf("split = %s", got)
+	}
+}
+
+// R9: pods on a node that died are never confirmed gone, and must not block every later release.
+// A real API server will not backdate a deletion, so this one uses a fake.
+func TestPodsOnADeadNodeAreGivenUp(t *testing.T) {
+	shop := &group{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default"}}
+	shop.Status.RetiringRevision = "old"
+	pod := func(name string, deadline time.Duration) *corev1.Pod {
+		d := metav1.NewTime(time.Now().Add(deadline))
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", DeletionTimestamp: &d,
+			Finalizers: []string{"test/hold"}, Labels: map[string]string{LabelGroup: "shop", LabelRevision: "old"}}}
+	}
+	lost := pod("lost", -lostPodGrace-time.Second)
+	running := pod("running", 0)
+	running.DeletionTimestamp, running.Finalizers = nil, nil
+	for _, tt := range []struct {
+		name string
+		pods []client.Object
+		want bool
+	}{
+		{"none left", nil, true},
+		{"long overdue", []client.Object{lost}, true},
+		{"not told to stop", []client.Object{lost, running}, false},
+		{"shutting down", []client.Object{lost, pod("closing", 20*time.Second)}, false},
+		{"a little late", []client.Object{lost, pod("late", -lostPodGrace/2)}, false},
+	} {
+		r := &ReleaseGroupReconciler{Live: fake.NewClientBuilder().WithObjects(tt.pods...).Build()}
+		if got, err := r.retiringGone(t.Context(), shop); err != nil || got != tt.want {
+			t.Errorf("%s: gone = %v, %v; want %v", tt.name, got, err, tt.want)
+		}
 	}
 }

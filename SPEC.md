@@ -103,7 +103,7 @@ The system SHALL add routing targets before referencing them, and stop referenci
 
 ##### Scenario: Cleanup order
 - WHEN a rollout completes
-- THEN no entry traffic is routed to the old revision when its Deployments are deleted, that happens only after a drain period, and its Services outlive its pods
+- THEN no entry traffic is routed to the old revision when its Deployments are deleted, that happens only after a drain period, and its Services outlive its pods, except pods given up as lost (R9)
 
 ##### Scenario: Refused change
 - WHEN the API server refuses a change to a routing rule or Service that leads to a revision in use
@@ -137,6 +137,12 @@ If the spec changes mid-rollout, the system SHALL abandon the current candidate 
 - GIVEN candidate B is at 50%
 - WHEN revision C is applied
 - THEN traffic returns to stable A, B is removed, and only then C starts
+
+##### Scenario: Lost node
+- GIVEN a node died with pods of the outgoing revision on it, so nothing can confirm they stopped
+- WHEN those pods are 30 seconds past their shutdown deadline
+- THEN they count as removed, and the next release can start
+- AND if they are in fact still running, their calls to members are refused rather than answered by another revision
 
 #### R10: Restart safety
 All rollout state SHALL live in the cluster, so that a controller restart at any phase resumes the rollout without a traffic jump.

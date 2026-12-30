@@ -144,6 +144,24 @@ func TestOutsiders(t *testing.T) {
 	}
 }
 
+// R4, R9: a pod on a node that was cut off can outlive its revision, and must not reach another one.
+func TestLeftoverPodsAreRefused(t *testing.T) {
+	b, c := rev("b", "web", "web", "orders"), rev("c", "web", "web", "orders")
+	for name, in := range map[string]Input{
+		"between releases": {Stable: b},
+		"next release":     {Stable: b, Candidate: c, Weight: 50},
+	} {
+		in.Group, in.Namespace, in.Release = "shop", "default", "1"
+		for m, vs := range Members(in) {
+			// Even with a customer's cookie passed along.
+			leftover := caller{namespace: "default", group: "shop", revision: "a", cookies: "podmap-shop=1.c.candidate"}
+			if got := answers(t, vs, leftover); !reflect.DeepEqual(got, map[string]int32{"503": 100}) {
+				t.Errorf("%s: leftover pod calling %s gets %v, want 503", name, m, got)
+			}
+		}
+	}
+}
+
 func TestMembersThatComeAndGo(t *testing.T) {
 	in := Input{Group: "shop", Namespace: "default", Weight: 50,
 		Stable: rev("a", "web", "web", "legacy"), Candidate: rev("b", "web", "web", "cache")}
@@ -157,7 +175,11 @@ func TestMembersThatComeAndGo(t *testing.T) {
 		{"cache", "b", "cache-b"}, {"cache", "a", "503"}, {"cache", "", "cache"},
 		{"legacy", "a", "legacy-a"}, {"legacy", "b", "503"}, {"legacy", "", "legacy-a"},
 	} {
-		if got := answers(t, rules[tt.target], caller{namespace: "default", group: "shop", revision: tt.from}); !reflect.DeepEqual(got, map[string]int32{tt.want: 100}) {
+		from := caller{namespace: "default"}
+		if tt.from != "" {
+			from.group, from.revision = "shop", tt.from
+		}
+		if got := answers(t, rules[tt.target], from); !reflect.DeepEqual(got, map[string]int32{tt.want: 100}) {
 			t.Errorf("%q calling %s gets %v, want %s", tt.from, tt.target, got, tt.want)
 		}
 	}

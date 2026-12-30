@@ -92,12 +92,16 @@ func Members(in Input) map[string]*istio.VirtualService {
 				rule.Route = []*istio.HTTPRouteDestination{r.to(m)}
 			} else {
 				// Letting this through would mix revisions now and break anyway once the other one is gone.
-				rule.DirectResponse = &istio.HTTPDirectResponse{Status: http.StatusServiceUnavailable,
-					Body: &istio.HTTPBody{Specifier: &istio.HTTPBody_String_{
-						String_: "podmap: " + m + " is not part of revision " + r.Name + "\n"}}}
+				rule.DirectResponse = refuse(m + " is not part of revision " + r.Name)
 			}
 			vs.Http = append(vs.Http, rule)
 		}
+		// A pod of any other revision should be gone, but one on a node that was cut off can still be running.
+		vs.Http = append(vs.Http, &istio.HTTPRoute{
+			Match: []*istio.HTTPMatchRequest{{
+				SourceNamespace: in.Namespace, SourceLabels: map[string]string{LabelGroup: in.Group}}},
+			DirectResponse: refuse("the caller's revision is no longer in use"),
+		})
 		// Everyone else counts as entry traffic if this is the entry in both revisions, and gets stable otherwise.
 		route := []*istio.HTTPRouteDestination{in.stable(m)}
 		if in.Stable != nil && in.Candidate != nil && in.Stable.Entry == m && in.Candidate.Entry == m {
@@ -108,6 +112,11 @@ func Members(in Input) map[string]*istio.VirtualService {
 		out[m] = vs
 	}
 	return out
+}
+
+func refuse(why string) *istio.HTTPDirectResponse {
+	return &istio.HTTPDirectResponse{Status: http.StatusServiceUnavailable,
+		Body: &istio.HTTPBody{Specifier: &istio.HTTPBody_String_{String_: "podmap: " + why + "\n"}}}
 }
 
 // Ingress returns the rules for traffic from gateways, or nil if there is none.

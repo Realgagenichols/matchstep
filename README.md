@@ -90,6 +90,8 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 - Istio in sidecar mode is required. podmap asks for the sidecar itself and refuses to send traffic to pods without one.
 - Matching ends at a service outside the group: if it calls back in, it gets the stable revision.
 - If a new version breaks after it gets traffic, its share of requests can fail until podmap rolls back (10 seconds by default).
+- If a node dies without warning, requests to its pods fail until Kubernetes notices, about 45 seconds later. podmap adds nothing to that, but cannot shorten it. If the new set lost pods, podmap then rolls back, even if the old set lost more. If the last step ended before Kubernetes noticed, the release completes instead. The old set refills once Kubernetes evicts the lost pods, by default 5 minutes later. The next release can start 30 seconds after the lost pods' own shutdown time.
+- Draining a node avoids those failures, but can still cause a rollback if moved pods take longer than the failure tolerance to be ready. Drain between releases if you can.
 - If podmap itself crashes, nothing rolls back until its replacement takes over, which can take 15 to 20 seconds. Traffic keeps flowing as it was. A planned restart hands over in under a second.
 - Callers outside the mesh can keep connections open to old pods after the switch, and podmap cannot close those. Give your containers a short `preStop` delay, as in the [sample](config/samples/release_v1alpha1_releasegroup.yaml).
 - Each step adjusts for the customers already moved. Clients that ignore cookies do not have that history, so they simply see the current weight on every request.

@@ -81,7 +81,7 @@ type Observed struct {
 	CandidateShrunk bool
 	// RoutesCurrent is true when everything that steers traffic in the cluster is what State calls for.
 	RoutesCurrent bool
-	// RetiringGone is true when no pod of State.Retiring is left.
+	// RetiringGone is true when no pod of State.Retiring is left, other than ones lost with their node.
 	RetiringGone bool
 
 	Steps              []Step
