@@ -170,6 +170,10 @@ func wantedRoutes(group *releasev1alpha1.ReleaseGroup, revisions live) (map[stri
 	}
 	in := routing.Input{Group: group.Name, Namespace: group.Namespace, Weight: group.Status.Weight,
 		Stable: pick(group.Status.StableRevision), Candidate: pick(group.Status.CandidateRevision), Retiring: pick(group.Status.RetiringRevision)}
+	in.Release = group.Status.Release
+	for _, step := range group.Spec.Rollout.Steps {
+		in.Steps = append(in.Steps, step.Weight)
+	}
 	if group.Spec.Ingress != nil {
 		in.Gateways, in.Hosts = group.Spec.Ingress.Gateways, group.Spec.Ingress.Hosts
 	}

@@ -163,7 +163,7 @@ The project SHALL include a one-command local demo with three services whose v1 
 ### Should Have
 
 #### S1: Sticky customers
-A client that has reached the candidate SHOULD keep reaching it for the rest of that rollout, using a cookie set at the entry member. Other clients SHOULD be drawn once per step, so that the weight is a share of clients. A cookie SHALL NOT take a group pod to another revision.
+A client that has reached the candidate SHOULD keep reaching it for the rest of that rollout, using a cookie set at the entry member. Other clients SHOULD be drawn once per step, so that the weight is a share of clients. A cookie SHALL NOT take a group pod to another revision, and SHALL NOT have any effect after the release that set it, including on a retry.
 
 ##### Scenario: No flapping
 - GIVEN a client that keeps cookies and has been served by the candidate

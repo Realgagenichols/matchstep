@@ -14,13 +14,13 @@ This needs Docker, Go, `kind` and `kubectl`, and takes a few minutes the first t
 
 ```
                           Requests   Broken by version mismatch   Failed otherwise   Time
-   Plain rolling update       1804                          279                  0    13s
-                 podmap       3362                            0                  0    28s
+   Plain rolling update       2338                          228                  0    13s
+                 podmap       3894                            0                  0    30s
 ```
 
 Both sides have the same mesh, readiness probes and graceful shutdown. The command fails unless the plain update breaks requests and podmap breaks none. podmap is slower because it starts the whole new set first and then moves customers in steps.
 
-The end-to-end tests go further. Two releases served about 40,000 requests with none failed and none answered by a mix of versions, although the controller was killed halfway through one and the other was replaced midway. With one service's routing rules removed, the same load does report mixed answers.
+The end-to-end tests go further. Two releases served about 49,000 requests with none failed and none answered by a mix of versions, although the controller was killed halfway through one and the other was replaced midway. With one service's routing rules removed, the same load does report mixed answers.
 
 ## How it works
 
@@ -92,6 +92,7 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 - If a new version breaks after it gets traffic, its share of requests can fail until podmap rolls back (10 seconds by default).
 - If podmap itself crashes, nothing rolls back until its replacement takes over, which can take 15 to 20 seconds. Traffic keeps flowing as it was. A planned restart hands over in under a second.
 - Callers outside the mesh can keep connections open to old pods after the switch, and podmap cannot close those. Give your containers a short `preStop` delay, as in the [sample](config/samples/release_v1alpha1_releasegroup.yaml).
+- Each step adjusts for the customers already moved. Clients that ignore cookies do not have that history, so they simply see the current weight on every request.
 - During a release, answers from the entry carry a `Set-Cookie` header, so a shared cache in front of it may not store them.
 - A release temporarily runs two full sets of pods. Lowering a replica count in the same edit affects only the new set. If that release fails, the old set keeps its count until the spec asks for it again or a release succeeds.
 - If a Deployment of the old set is deleted by hand after a failed release that lowered its count, it can come back with fewer pods than it had.

@@ -191,6 +191,9 @@ type ReleaseGroupStatus struct {
 	// FailedAttempt identifies the templates and rollout settings that failed.
 	// +optional
 	FailedAttempt string `json:"failedAttempt,omitempty"`
+	// Release counts the releases started, including retries. Customers' cookies carry it.
+	// +optional
+	Release int64 `json:"release,omitempty"`
 	// Weight is the percentage of entry traffic assigned to the candidate.
 	// +optional
 	Weight int32 `json:"weight"`

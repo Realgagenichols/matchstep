@@ -21,6 +21,7 @@ limitations under the License.
 package routing
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -54,6 +55,9 @@ type Input struct {
 	Retiring  *Revision
 	// Weight is the percentage of entry traffic for Candidate.
 	Weight int32
+	// Steps are the weights of the rollout. Release is different for every release, retries included.
+	Steps   []int32
+	Release int64
 	// Gateways and Hosts are where customers arrive, if not from inside the mesh.
 	Gateways []string
 	Hosts    []string
@@ -134,41 +138,60 @@ func (in Input) split(stableEntry, candidateEntry string) []*istio.HTTPRouteDest
 	case 100:
 		return []*istio.HTTPRouteDestination{in.Candidate.to(candidateEntry)}
 	}
+	return in.draw(stableEntry, candidateEntry, 0)
+}
+
+// draw divides customers who were on stable when the weight was from. Istio's weights are relative, so
+// (100-Weight) to (Weight-from) moves exactly enough of them to bring all customers together to Weight.
+func (in Input) draw(stableEntry, candidateEntry string, from int32) []*istio.HTTPRouteDestination {
 	old, next := in.stable(stableEntry), in.Candidate.to(candidateEntry)
-	old.Weight, next.Weight = 100-in.Weight, in.Weight
-	old.Headers, next.Headers = in.remember(in.stablePin()), in.remember(in.Candidate.Name)
+	old.Weight, next.Weight = 100-in.Weight, in.Weight-from
+	old.Headers, next.Headers = remember(in.cookie(in.Weight)), remember(in.cookie(100))
 	return []*istio.HTTPRouteDestination{old, next}
 }
 
-// returning sends customers who carry our cookie back to where they were. Each customer is thus drawn
-// once per step, so the weight is a share of customers and not of requests: drawing on every request
-// would take almost everyone who makes a few of them to the candidate at the first step.
+// returning handles customers who carry our cookie. Each is drawn once per step, so the weight is a share
+// of customers and not of requests: drawing on every request would take almost everyone who makes a few
+// of them to the candidate at the first step.
 //
-// The candidate's pin lasts for the whole release. Stable's lasts for one step, so that the next step
-// can move more customers over.
+// Someone who reached the candidate stays. Someone who stayed on stable is settled for the current step,
+// and drawn again at a later one.
 func (in Input) returning(stableEntry, candidateEntry string) []*istio.HTTPRoute {
 	if in.Weight <= 0 || in.Weight >= 100 {
 		return nil // everyone goes to the same place
 	}
-	return []*istio.HTTPRoute{
-		{Match: in.recall(in.Candidate.Name), Route: []*istio.HTTPRouteDestination{in.Candidate.to(candidateEntry)}},
-		{Match: in.recall(in.stablePin()), Route: []*istio.HTTPRouteDestination{in.stable(stableEntry)}},
+	rules := []*istio.HTTPRoute{
+		{Match: recall(in.cookie(100)), Route: []*istio.HTTPRouteDestination{in.Candidate.to(candidateEntry)}},
+		{Match: recall(in.cookie(in.Weight)), Route: []*istio.HTTPRouteDestination{in.stable(stableEntry)}},
 	}
+	for _, step := range in.Steps {
+		if step > 0 && step < in.Weight {
+			rules = append(rules, &istio.HTTPRoute{
+				Match: recall(in.cookie(step)), Route: in.draw(stableEntry, candidateEntry, step)})
+		}
+	}
+	return rules
 }
 
-func (in Input) stablePin() string { return in.Stable.Name + "." + strconv.Itoa(int(in.Weight)) }
-
-func (in Input) cookie(pin string) string { return "podmap-" + in.Group + "=" + pin }
+// cookie records where its holder is: on the candidate (100), or on stable as of that weight. It names the
+// release, so it means nothing in the next one or in a retry of this one.
+func (in Input) cookie(weight int32) string {
+	place := "stable-" + strconv.Itoa(int(weight))
+	if weight == 100 {
+		place = "candidate"
+	}
+	return fmt.Sprintf("podmap-%s=%d.%s.%s", in.Group, in.Release, in.Candidate.Name, place)
+}
 
 // remember adds the cookie next to any the application sets. It ends with the browser session.
-func (in Input) remember(pin string) *istio.Headers {
+func remember(cookie string) *istio.Headers {
 	return &istio.Headers{Response: &istio.Headers_HeaderOperations{
-		Add: map[string]string{"set-cookie": in.cookie(pin) + "; Path=/; HttpOnly; SameSite=Lax"}}}
+		Add: map[string]string{"set-cookie": cookie + "; Path=/; HttpOnly; SameSite=Lax"}}}
 }
 
-func (in Input) recall(pin string) []*istio.HTTPMatchRequest {
+func recall(cookie string) []*istio.HTTPMatchRequest {
 	return []*istio.HTTPMatchRequest{{Headers: map[string]*istio.StringMatch{"cookie": {
-		MatchType: &istio.StringMatch_Regex{Regex: "(.*; ?)?" + regexp.QuoteMeta(in.cookie(pin)) + "(;.*)?"}}}}}
+		MatchType: &istio.StringMatch_Regex{Regex: "(.*; ?)?" + regexp.QuoteMeta(cookie) + "(;.*)?"}}}}}
 }
 
 // stable routes to the member's stable pods. Without any, it names the member's main Service, which then

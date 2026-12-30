@@ -476,3 +476,40 @@ func TestRefusedRulesHoldTheRelease(t *testing.T) {
 		t.Error("stable was removed although traffic still goes to it")
 	}
 }
+
+// S1: the rules know the earlier steps, and a retry gets cookies of its own even though the revision is the same.
+func TestRetryDoesNotHonourOldCookies(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	g := w.group("shop", "web")
+	g.Spec.Rollout.Steps = steps(500*time.Millisecond, 10)
+	g.Spec.Rollout.Steps = append(g.Spec.Rollout.Steps, steps(time.Minute, 50, 100)...)
+	w.install(g)
+	rules := func() string {
+		vs, err := w.route("podmap-web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(vs.Object["spec"])
+	}
+	b := w.release(image(0, "web:v2"))
+	w.makeAvailable("shop", b)
+	first := "podmap-shop=2." + b + "."
+	w.eventually("cookies for the first try", func() bool {
+		return strings.Contains(rules(), first+"candidate; Path") && strings.Contains(rules(), first+"stable-50; Path")
+	})
+	if !strings.Contains(rules(), "stable-10(") {
+		t.Errorf("customers held at the 10%% step are not drawn again: %s", rules())
+	}
+	w.loseAPod("web", b)
+	w.waitPhase("shop", failed)
+
+	if again := w.release(func(g *group) { g.Spec.Rollout.UnhealthyTolerance.Duration = 2 * time.Second }); again != b {
+		t.Fatalf("not a retry: %s, then %s", b, again)
+	}
+	w.makeAvailable("shop", b)
+	w.eventually("cookies for the retry", func() bool { return strings.Contains(rules(), "podmap-shop=3."+b+".candidate; Path") })
+	if strings.Contains(rules(), first) {
+		t.Error("cookies from the failed try still count")
+	}
+}

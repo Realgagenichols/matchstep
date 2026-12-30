@@ -18,6 +18,8 @@ package routing
 
 import (
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"strings"
@@ -39,9 +41,8 @@ type caller struct {
 	cookies                    string
 }
 
-// answers follows Istio's documented evaluation: the first rule whose conditions all hold wins.
-// It returns the share of requests each host receives.
-func answers(t *testing.T, vs *istio.VirtualService, c caller) map[string]int32 {
+// pick follows Istio's documented evaluation: the first rule whose conditions all hold wins.
+func pick(t *testing.T, vs *istio.VirtualService, c caller) *istio.HTTPRoute {
 	t.Helper()
 	labels := map[string]string{LabelGroup: c.group, LabelRevision: c.revision}
 	for _, rule := range vs.Http {
@@ -55,28 +56,34 @@ func answers(t *testing.T, vs *istio.VirtualService, c caller) map[string]int32 
 				if k != "cookie" {
 					t.Fatalf("unexpected header rule for %s", k)
 				}
-				ok = ok && regexp.MustCompile("^(?:"+v.GetRegex()+")$").MatchString(c.cookies) // Istio matches the whole value
+				// Istio matches the whole value.
+				ok = ok && regexp.MustCompile("^(?:"+v.GetRegex()+")$").MatchString(c.cookies)
 			}
 			matched = matched || ok
 		}
-		if !matched {
-			continue
+		if matched {
+			return rule
 		}
-		out := map[string]int32{}
-		if r := rule.DirectResponse; r != nil {
-			out[fmt.Sprint(r.Status)] = 100
-		}
-		for _, d := range rule.Route {
-			w := d.Weight
-			if len(rule.Route) == 1 {
-				w = 100
-			}
-			out[d.Destination.Host] += w
-		}
-		return out
 	}
 	t.Fatal("no rule matched")
 	return nil
+}
+
+// answers returns the weight each host has for this caller.
+func answers(t *testing.T, vs *istio.VirtualService, c caller) map[string]int32 {
+	t.Helper()
+	rule, out := pick(t, vs, c), map[string]int32{}
+	if r := rule.DirectResponse; r != nil {
+		out[fmt.Sprint(r.Status)] = 100
+	}
+	for _, d := range rule.Route {
+		w := d.Weight
+		if len(rule.Route) == 1 {
+			w = 100
+		}
+		out[d.Destination.Host] += w
+	}
+	return out
 }
 
 func TestEachRevisionTalksToItself(t *testing.T) {
@@ -196,65 +203,132 @@ func TestRenamedEntryIsNotSplitByName(t *testing.T) {
 	}
 }
 
-// cookieFrom returns the cookie the rules hand out with an answer from host, as a browser would send it back.
-func cookieFrom(t *testing.T, vs *istio.VirtualService, host string) string {
+// visit follows one request like a browser: it draws among the destinations and keeps the cookie it is given.
+func visit(t *testing.T, vs *istio.VirtualService, rng *rand.Rand, cookies string) (host, kept string) {
 	t.Helper()
-	for _, d := range vs.Http[len(vs.Http)-1].Route {
-		if d.Destination.Host == host {
-			pair, _, _ := strings.Cut(d.Headers.GetResponse().GetAdd()["set-cookie"], ";")
-			return pair
+	rule := pick(t, vs, caller{cookies: cookies})
+	var sum int32
+	for _, d := range rule.Route {
+		sum += d.Weight
+	}
+	chosen := rule.Route[0]
+	if len(rule.Route) > 1 {
+		n := rng.Int32N(sum)
+		for _, d := range rule.Route {
+			if chosen = d; n < d.Weight {
+				break
+			}
+			n -= d.Weight
 		}
 	}
-	t.Fatalf("no route to %s", host)
-	return ""
+	if set := chosen.Headers.GetResponse().GetAdd()["set-cookie"]; set != "" {
+		pair, attributes, _ := strings.Cut(set, ";")
+		if attributes != " Path=/; HttpOnly; SameSite=Lax" {
+			t.Fatalf("cookie attributes = %q", attributes)
+		}
+		cookies = pair
+	}
+	return chosen.Destination.Host, cookies
 }
 
-// S1: a customer is drawn once per step, stays with the candidate once there, and is never trapped.
-func TestCustomersStayWhereTheyAre(t *testing.T) {
-	a, b, c := rev("a", "web", "web", "orders"), rev("b", "web", "web", "orders"), rev("c", "web", "web", "orders")
-	at := func(stable, candidate *Revision, w int32) Input {
-		return Input{Group: "shop", Namespace: "default", Stable: stable, Candidate: candidate, Weight: w,
-			Gateways: []string{"public"}, Hosts: []string{"shop.example"}}
-	}
-	for door, rules := range map[string]func(Input) *istio.VirtualService{
-		"mesh": func(in Input) *istio.VirtualService { return Members(in)["web"] }, "gateway": Ingress,
-	} {
-		ten := rules(at(a, b, 10))
-		moved, stayed := cookieFrom(t, ten, "web-b"), cookieFrom(t, ten, "web-a")
-		if moved == "" || stayed == "" || moved == stayed {
-			t.Fatalf("%s: cookies %q and %q", door, moved, stayed)
+func shiftingTo(stable, candidate string, release int64, weight int32, steps ...int32) Input {
+	return Input{Group: "shop", Namespace: "default", Weight: weight, Steps: steps, Release: release,
+		Stable: rev(stable, "web", "web", "orders"), Candidate: rev(candidate, "web", "web", "orders"),
+		Gateways: []string{"public"}, Hosts: []string{"shop.example"}}
+}
+
+var doors = map[string]func(Input) *istio.VirtualService{
+	"mesh": func(in Input) *istio.VirtualService { return Members(in)["web"] }, "gateway": Ingress,
+}
+
+// S1: whatever the steps, the weight is the share of customers on the candidate, nobody moves within a
+// step, and nobody goes back.
+func TestWeightIsAShareOfCustomers(t *testing.T) {
+	const customers = 2000
+	for door, rules := range doors {
+		for _, steps := range [][]int32{{10, 50, 100}, {5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 100}, {1, 99, 100}} {
+			rng := rand.New(rand.NewPCG(1, 2))
+			cookies, was := make([]string, customers), make([]string, customers)
+			for _, w := range steps {
+				vs := rules(shiftingTo("a", "b", 7, w, steps...))
+				moved := 0
+				for i := range customers {
+					// Every third customer stays away for every other step.
+					if i%3 == 0 && w%10 == 5 {
+						continue
+					}
+					var first string
+					for n := range 5 {
+						var host string
+						if host, cookies[i] = visit(t, vs, rng, cookies[i]); n == 0 {
+							first = host
+						}
+						if host != first || (was[i] == "web-b" && host != "web-b") {
+							t.Fatalf("%s, steps %v at %d%%: a customer went from %s to %s", door, steps, w, first, host)
+						}
+					}
+					was[i] = first
+					if first == "web-b" {
+						moved++
+					}
+				}
+				seen := customers
+				if w%10 == 5 {
+					seen = customers - (customers+2)/3
+				}
+				if share := 100 * float64(moved) / float64(seen); math.Abs(share-float64(w)) > 3 {
+					t.Errorf("%s, steps %v: %.1f%% of customers on the candidate at %d%%", door, steps, share, w)
+				}
+			}
 		}
+	}
+}
+
+// S1: cookies mean nothing outside the release that set them, and only an exact one counts.
+func TestCookiesAreForOneRelease(t *testing.T) {
+	moved, stayed := shiftingTo("a", "b", 7, 10).cookie(100), shiftingTo("a", "b", 7, 10).cookie(10)
+	fresh := map[string]int32{"web-a": 90, "web-b": 10}
+	for door, rules := range doors {
 		for _, tt := range []struct {
 			name    string
 			in      Input
 			cookies string
 			want    map[string]int32
 		}{
-			{"moved", at(a, b, 10), moved, map[string]int32{"web-b": 100}},
-			{"moved, next step", at(a, b, 50), moved, map[string]int32{"web-b": 100}},
-			{"moved, rolled back", Input{Group: "shop", Stable: a, Retiring: b, Gateways: []string{"public"}}, moved, map[string]int32{"web-a": 100}},
-			{"moved, weight back at zero", at(a, b, 0), moved, map[string]int32{"web-a": 100}},
-			{"moved, one release later", at(b, c, 10), moved, map[string]int32{"web-b": 90, "web-c": 10}},
-			{"stayed", at(a, b, 10), stayed, map[string]int32{"web-a": 100}},
-			{"stayed, next step draws again", at(a, b, 50), stayed, map[string]int32{"web-a": 50, "web-b": 50}},
-			{"stayed, everyone moves", at(a, b, 100), stayed, map[string]int32{"web-b": 100}},
-			{"among other cookies", at(a, b, 10), "x=1; " + moved + "; y=2", map[string]int32{"web-b": 100}},
-			{"longer value", at(a, b, 10), moved + "2", map[string]int32{"web-a": 90, "web-b": 10}},
-			{"longer name", at(a, b, 10), "x" + moved, map[string]int32{"web-a": 90, "web-b": 10}},
-			{"no cookie", at(a, b, 10), "", map[string]int32{"web-a": 90, "web-b": 10}},
+			{"moved", shiftingTo("a", "b", 7, 10), moved, map[string]int32{"web-b": 100}},
+			{"stayed", shiftingTo("a", "b", 7, 10), stayed, map[string]int32{"web-a": 100}},
+			{"moved, then a retry", shiftingTo("a", "b", 8, 10), moved, fresh},
+			{"stayed, then a retry", shiftingTo("a", "b", 8, 10), stayed, fresh},
+			{"moved, then another candidate", shiftingTo("a", "d", 8, 10), moved, map[string]int32{"web-a": 90, "web-d": 10}},
+			{"stayed, then another candidate", shiftingTo("a", "d", 8, 10), stayed, map[string]int32{"web-a": 90, "web-d": 10}},
+			{"moved, group made anew", shiftingTo("a", "d", 7, 10), moved, map[string]int32{"web-a": 90, "web-d": 10}},
+			{"moved, weight at zero", shiftingTo("a", "b", 7, 0), moved, map[string]int32{"web-a": 100}},
+			{"stayed, everyone moves", shiftingTo("a", "b", 7, 100, 10, 100), stayed, map[string]int32{"web-b": 100}},
+			{"step no longer in the spec", shiftingTo("a", "b", 7, 50, 20, 50), stayed, map[string]int32{"web-a": 50, "web-b": 50}},
+			{"among other cookies", shiftingTo("a", "b", 7, 10), "x=1; " + moved + "; y=2", map[string]int32{"web-b": 100}},
+			{"longer value", shiftingTo("a", "b", 7, 10), moved + "2", fresh},
+			{"longer name", shiftingTo("a", "b", 7, 10), "x" + moved, fresh},
+			{"dot is a dot", shiftingTo("a", "b", 7, 10), strings.Replace(moved, ".", "x", 1), fresh},
+			{"no cookie", shiftingTo("a", "b", 7, 10), "", fresh},
 		} {
 			if got := answers(t, rules(tt.in), caller{cookies: tt.cookies}); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("%s, %s: %v, want %v", door, tt.name, got, tt.want)
 			}
 		}
+		back := shiftingTo("a", "b", 7, 0)
+		back.Candidate, back.Retiring = nil, back.Candidate
+		if got := answers(t, rules(back), caller{cookies: moved}); !reflect.DeepEqual(got, map[string]int32{"web-a": 100}) {
+			t.Errorf("%s: after a rollback %v", door, got)
+		}
 	}
 	// A group pod may pass a customer's cookie on. Its own revision still decides.
-	in := at(a, b, 50)
-	if got := answers(t, Members(in)["web"], caller{namespace: "default", group: "shop", revision: "a", cookies: "podmap-shop=b"}); !reflect.DeepEqual(got, map[string]int32{"web-a": 100}) {
+	in := shiftingTo("a", "b", 7, 50)
+	pod := caller{namespace: "default", group: "shop", revision: "a", cookies: moved}
+	if got := answers(t, Members(in)["web"], pod); !reflect.DeepEqual(got, map[string]int32{"web-a": 100}) {
 		t.Errorf("a cookie pulled a pod across revisions: %v", got)
 	}
 	// Only the entry may be split, by weight or by cookie.
-	if got := answers(t, Members(in)["orders"], caller{cookies: "podmap-shop=b"}); !reflect.DeepEqual(got, map[string]int32{"orders-a": 100}) {
+	if got := answers(t, Members(in)["orders"], caller{cookies: moved}); !reflect.DeepEqual(got, map[string]int32{"orders-a": 100}) {
 		t.Errorf("a cookie opened a way past the entry: %v", got)
 	}
 }

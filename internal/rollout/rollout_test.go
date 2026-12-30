@@ -179,7 +179,7 @@ func TestNext(t *testing.T) {
 			if got.Failed != "" && tt.in.Failed == "" && !strings.Contains(got.Message, o.Blocked) {
 				t.Errorf("message %q hides the cause", got.Message)
 			}
-			tt.want.Since, tt.want.Message = got.Since, got.Message
+			tt.want.Since, tt.want.Message, tt.want.Release = got.Since, got.Message, got.Release // checked separately
 			if got != tt.want {
 				t.Errorf("got  %+v\nwant %+v", got, tt.want)
 			}
@@ -292,6 +292,10 @@ func TestPromisesHoldUnderRandomEvents(t *testing.T) {
 			}
 			if before.Retiring != "" && s.Retiring == "" && !o.RetiringGone {
 				fail("forgot a revision whose pods still run")
+			}
+			started := s.Phase == preparingP && (before.Phase != preparingP || s.Candidate != before.Candidate)
+			if got := s.Release - before.Release; (got == 1) != started || got < 0 || got > 1 {
+				fail("the release number must go up by one for every start, and only then")
 			}
 			if s.Candidate != "" && s.Candidate == before.Failed && o.Attempt == before.FailedAttempt && before.Phase == failed {
 				fail("retried a failed attempt")

@@ -152,8 +152,15 @@ func (s *side) upgrade(ctx context.Context, printing *sync.Mutex) error {
 		return err
 	}
 	s.took = time.Since(start)
-	time.Sleep(3 * time.Second) // catch the last requests
-	return s.read(ctx)
+	before := s.stats.Total
+	time.Sleep(7 * time.Second) // longer than customers wait for an answer, so that no hanging request goes uncounted
+	if err := s.read(ctx); err != nil {
+		return err
+	}
+	if s.stats.Total == before {
+		return errors.New("customers stopped sending requests, so this run proves nothing")
+	}
+	return nil
 }
 
 func (s *side) wait(ctx context.Context, version string, progress func(string)) error {
@@ -200,7 +207,14 @@ func (s *side) read(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return err
 	}
-	s.stats = all["customers"]
+	return s.record(all["customers"])
+}
+
+func (s *side) record(now stats) error {
+	if now.Total < s.stats.Total {
+		return errors.New("the load generator lost its counts, so this run proves nothing")
+	}
+	s.stats = now
 	return nil
 }
 

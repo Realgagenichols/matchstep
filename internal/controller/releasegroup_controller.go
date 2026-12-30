@@ -245,7 +245,7 @@ func (r *ReleaseGroupReconciler) announce(
 
 func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 	state := rollout.State{Phase: s.Phase, Stable: s.StableRevision, Candidate: s.CandidateRevision,
-		Retiring: s.RetiringRevision, Weight: s.Weight,
+		Retiring: s.RetiringRevision, Release: s.Release, Weight: s.Weight,
 		Failed: s.FailedRevision, FailedAttempt: s.FailedAttempt, Reason: s.Reason, Message: s.Message}
 	if s.PhaseStartedAt != nil {
 		state.Since = s.PhaseStartedAt.Time
@@ -260,7 +260,7 @@ func record(s *releasev1alpha1.ReleaseGroupStatus, state rollout.State) {
 	s.Phase, s.Reason, s.Message = state.Phase, state.Reason, state.Message
 	s.StableRevision, s.CandidateRevision, s.FailedRevision = state.Stable, state.Candidate, state.Failed
 	s.FailedAttempt, s.RetiringRevision = state.FailedAttempt, state.Retiring
-	s.Weight = state.Weight
+	s.Release, s.Weight = state.Release, state.Weight
 	s.PhaseStartedAt, s.UnhealthySince = microTime(state.Since), microTime(state.UnhealthySince)
 }
 

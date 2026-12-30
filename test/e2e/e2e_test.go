@@ -172,6 +172,16 @@ func (s *site) stats(load string) map[string]stats {
 	return out
 }
 
+// must is stats for judging by: having none is a failure, not a clean result.
+func (s *site) must(load string) map[string]stats {
+	s.t.Helper()
+	got := s.stats(load)
+	if len(got) == 0 {
+		s.t.Fatalf("no counts from load-%s", load)
+	}
+	return got
+}
+
 func (s *site) group() *releasev1alpha1.ReleaseGroup {
 	s.t.Helper()
 	var g releasev1alpha1.ReleaseGroup
@@ -227,8 +237,12 @@ func (s *site) waitWeight(n int32) {
 // clean checks that no client ever saw a mixed answer, and none failed.
 func (s *site) clean() {
 	s.t.Helper()
-	for _, load := range []string{"mesh", "plain", "browser"} {
-		for target, got := range s.stats(load) {
+	loads := []string{"mesh", "plain"}
+	if s.stats("browser") != nil {
+		loads = append(loads, "browser")
+	}
+	for _, load := range loads {
+		for target, got := range s.must(load) {
 			s.t.Logf("%s/%s: %d requests, %d failed, %d mixed, versions %v", load, target, got.Total, got.Failed, got.Mixed, got.Versions)
 			if got.Total < 100 || got.Failed != 0 || got.Mixed != 0 {
 				s.t.Errorf("%s/%s is not clean: %s", load, target, got.Example)
@@ -263,10 +277,10 @@ func TestReleaseUnderLoad(t *testing.T) {
 		return len(pods.Items) == 6
 	})
 	s.waitWeight(10)
-	at := s.stats("mesh")
+	at := s.must("mesh")
 	time.Sleep(6 * time.Second)
 	for _, target := range []string{"customers", "gateway"} {
-		was, now := at[target].Versions, s.stats("mesh")[target].Versions
+		was, now := at[target].Versions, s.must("mesh")[target].Versions
 		v1, v2 := now["v1"]-was["v1"], now["v2"]-was["v2"]
 		if share := 100 * float64(v2) / float64(v1+v2); share < 4 || share > 18 {
 			t.Errorf("%s: %.1f%% of traffic on v2 at weight 10 (%d of %d)", target, share, v2, v1+v2)
@@ -274,16 +288,16 @@ func TestReleaseUnderLoad(t *testing.T) {
 	}
 	s.waitWeight(50)
 	time.Sleep(2 * time.Second) // let the rules spread and visits from the last step end
-	was := s.stats("browser")
+	was := s.must("browser")
 	time.Sleep(7 * time.Second)
-	now, v1, v2 := s.stats("browser"), 0, 0
+	now, v1, v2 := s.must("browser"), 0, 0
 	for target := range now {
 		v1 += now[target].Versions["v1"] - was[target].Versions["v1"]
 		v2 += now[target].Versions["v2"] - was[target].Versions["v2"]
 	}
 	t.Logf("cookie-keeping customers at 50%%: %d requests on v1, %d on v2", v1, v2)
 	// Drawing on every request would put about 90% of a ten-request visit on v2.
-	if share := 100 * float64(v2) / float64(v1+v2); share < 25 || share > 75 {
+	if share := 100 * float64(v2) / float64(max(v1+v2, 1)); share < 25 || share > 75 {
 		t.Errorf("%.0f%% of cookie-keeping customers' requests on v2 at weight 50", share)
 	}
 	if err := s.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace("podmap-system"),
@@ -292,24 +306,24 @@ func TestReleaseUnderLoad(t *testing.T) {
 	}
 	s.waitWeight(100)
 	for load, target := range map[string]string{"mesh": "orders", "plain": "customers"} {
-		if n := s.stats(load)[target].Versions["v2"]; n != 0 {
+		if n := s.must(load)[target].Versions["v2"]; n != 0 {
 			t.Errorf("%s/%s reached the candidate %d times before promotion", load, target, n)
 		}
 	}
 	s.waitStable("v2")
 	time.Sleep(3 * time.Second)
 	s.clean()
-	for target, got := range s.stats("browser") {
+	for target, got := range s.must("browser") {
 		if got.Customers < 100 || got.Returned != 0 {
 			t.Errorf("browser/%s: %d of %d customers went back to v1 after reaching v2", target, got.Returned, got.Customers)
 		}
 	}
 	// The control: without cookies the same visits do go back and forth.
-	if got := s.stats("mesh")["customers"]; got.Returned == 0 {
+	if got := s.must("mesh")["customers"]; got.Returned == 0 {
 		t.Error("no customer without cookies ever went back, so the count above proves nothing")
 	}
 	for _, target := range []string{"customers", "gateway", "orders"} {
-		if s.stats("mesh")[target].Versions["v2"] == 0 {
+		if s.must("mesh")[target].Versions["v2"] == 0 {
 			t.Errorf("%s never reached v2", target)
 		}
 	}
@@ -326,11 +340,11 @@ func TestSupersededUnderLoad(t *testing.T) {
 		g := s.group()
 		return g.Status.Phase == releasev1alpha1.PhasePreparing && g.Status.CandidateRevision == g.Status.Revision
 	})
-	was := s.stats("mesh")["customers"].Versions["v2"]
+	was := s.must("mesh")["customers"].Versions["v2"]
 	s.waitStable("v3")
 	time.Sleep(3 * time.Second)
 	s.clean()
-	if now := s.stats("mesh")["customers"].Versions["v2"]; now != was {
+	if now := s.must("mesh")["customers"].Versions["v2"]; now != was {
 		t.Errorf("v2 served %d requests after it was removed", now-was)
 	}
 }
@@ -342,16 +356,16 @@ func TestBrokenReleaseUnderLoad(t *testing.T) {
 	s.waitWeight(50)
 	s.eventually("rollback", func() bool { return s.group().Status.Phase == releasev1alpha1.PhaseRollingBack })
 	time.Sleep(3 * time.Second) // the propagation delay
-	was := s.stats("mesh")["customers"]
+	was := s.must("mesh")["customers"]
 	s.eventually("failed", func() bool { return s.group().Status.Phase == releasev1alpha1.PhaseFailed })
 	time.Sleep(3 * time.Second)
-	now := s.stats("mesh")["customers"]
+	now := s.must("mesh")["customers"]
 	t.Logf("customers: %d requests, %d failed while orders v2 was down, %d after rollback", now.Total, was.Failed, now.Failed-was.Failed)
 	if now.Failed != was.Failed || now.Versions["v2"] != was.Versions["v2"] {
 		t.Errorf("after rollback: %d more failures, %d more on v2: %s", now.Failed-was.Failed, now.Versions["v2"]-was.Versions["v2"], now.Example)
 	}
 	for _, load := range []string{"mesh", "plain"} {
-		for target, got := range s.stats(load) {
+		for target, got := range s.must(load) {
 			if got.Mixed != 0 {
 				t.Errorf("%s/%s: %d mixed: %s", load, target, got.Mixed, got.Example)
 			}
@@ -382,5 +396,5 @@ func TestLoadDetectsMixing(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.eventually("mixing to be noticed", func() bool { return s.stats("mesh")["customers"].Mixed > 5 })
-	t.Logf("as intended: %s", s.stats("mesh")["customers"].Example)
+	t.Logf("as intended: %s", s.must("mesh")["customers"].Example)
 }

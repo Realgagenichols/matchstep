@@ -46,6 +46,16 @@ func TestVerdict(t *testing.T) {
 	}
 }
 
+func TestLostCountsAreNotAGoodResult(t *testing.T) {
+	s := &side{}
+	if err := s.record(stats{Total: 500, Failed: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.record(stats{Total: 20}); err == nil || s.stats.Failed != 40 {
+		t.Errorf("a restarted load generator hid its failures: %v, %+v", err, s.stats)
+	}
+}
+
 func TestTable(t *testing.T) {
 	got := table([]*side{
 		{title: "Plain", took: 31 * time.Second, stats: stats{Total: 1234, Mixed: 56, Failed: 7}},

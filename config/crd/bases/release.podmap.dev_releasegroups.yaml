@@ -4171,6 +4171,9 @@ spec:
                 type: string
               reason:
                 type: string
+              release:
+                format: int64
+                type: integer
               retiringRevision:
                 type: string
               revision:

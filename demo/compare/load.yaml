@@ -6,6 +6,7 @@ metadata:
   labels: {app: load, sidecar.istio.io/inject: "true"}
   annotations: {traffic.sidecar.istio.io/excludeInboundPorts: "9090"}
 spec:
+  restartPolicy: Never # a restart would forget what went wrong
   containers:
     - name: app
       image: podmap-demo:dev

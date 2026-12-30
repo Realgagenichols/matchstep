@@ -48,6 +48,8 @@ type State struct {
 	Candidate string
 	// Retiring gets no new traffic and is on its way out.
 	Retiring string
+	// Release counts the times a candidate was started, so a retry differs from the first try.
+	Release int64
 	// Weight is the percentage of entry traffic on Candidate. It is zero outside Shifting.
 	Weight         int32
 	UnhealthySince time.Time
@@ -235,6 +237,7 @@ func (s State) restartHold(o Observed, now time.Time) State {
 
 func (s State) prepare(o Observed, now time.Time) (State, time.Duration) {
 	s.Candidate, s.Failed, s.FailedAttempt = o.Desired, "", ""
+	s.Release++
 	return s.to(releasev1alpha1.PhasePreparing, now, ReasonNewRevision,
 		"waiting for every member of revision "+o.Desired), o.ReadyDeadline
 }
