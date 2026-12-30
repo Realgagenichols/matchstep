@@ -1,0 +1,210 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	"github.com/Realgagenichols/podmap/internal/revision"
+	"github.com/Realgagenichols/podmap/internal/rollout"
+)
+
+const defaultBlockedRetry = 15 * time.Second
+
+// ReleaseGroupReconciler moves ReleaseGroups through their releases.
+type ReleaseGroupReconciler struct {
+	client.Client
+	Scheme   *runtime.Scheme
+	Recorder events.EventRecorder
+	// BlockedRetry is how often to retry when something outside the group is in the way.
+	BlockedRetry time.Duration
+}
+
+// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups,verbs=get;list;watch
+// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups/finalizers,verbs=update
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+
+// Reconcile observes the group, decides the next state, saves it, then makes the cluster match it.
+//
+// Saving comes first on purpose. A decision based on a stale read fails the save with a conflict
+// before it can touch anything, and a crash after the save resumes from the new state.
+func (r *ReleaseGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var group releasev1alpha1.ReleaseGroup
+	if err := r.Get(ctx, req.NamespacedName, &group); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !group.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil // owner references clean up the rest
+	}
+
+	desired, err := revision.Of(group.Spec.Members)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	deployments, err := r.ownedDeployments(ctx, &group)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	before := stateOf(group.Status)
+	after, wait := rollout.Next(before, rollout.Observed{
+		Desired:        desired,
+		CandidateReady: allAvailable(&group, before.Candidate, deployments),
+		ReadyDeadline:  group.Spec.Rollout.ReadyDeadline.Duration,
+		DrainPeriod:    group.Spec.Rollout.DrainPeriod.Duration,
+	}, time.Now())
+
+	status := group.Status.DeepCopy()
+	status.ObservedGeneration = group.Generation
+	status.Revision = desired
+	status.Members = memberStatuses(deployments)
+	record(status, after)
+	if err := r.saveStatus(ctx, &group, status); err != nil {
+		return ctrl.Result{}, err
+	}
+	if after != before {
+		r.announce(ctx, &group, before, after)
+	}
+
+	blocked := ""
+	if err := r.apply(ctx, &group, deployments, desired); err != nil {
+		var b *blockedError
+		if !errors.As(err, &b) {
+			return ctrl.Result{}, err
+		}
+		blocked = b.Error()
+		if wait == 0 || wait > r.BlockedRetry {
+			wait = r.BlockedRetry
+		}
+	}
+	if blocked != group.Status.Blocked {
+		status = group.Status.DeepCopy()
+		status.Blocked = blocked
+		if err := r.saveStatus(ctx, &group, status); err != nil {
+			return ctrl.Result{}, err
+		}
+		if blocked != "" {
+			logf.FromContext(ctx).Info("Blocked", "why", blocked)
+			r.Recorder.Eventf(&group, nil, corev1.EventTypeWarning, "Blocked", "Apply", "%s", blocked)
+		}
+	}
+	return ctrl.Result{RequeueAfter: wait}, nil
+}
+
+func (r *ReleaseGroupReconciler) saveStatus(
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, status *releasev1alpha1.ReleaseGroupStatus,
+) error {
+	if equality.Semantic.DeepEqual(&group.Status, status) {
+		return nil
+	}
+	group.Status = *status
+	return r.Status().Update(ctx, group)
+}
+
+func (r *ReleaseGroupReconciler) announce(
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, before, after rollout.State,
+) {
+	logf.FromContext(ctx).Info("Phase changed", "from", before.Phase, "to", after.Phase, "reason", after.Reason,
+		"stable", after.Stable, "candidate", after.Candidate, "failed", after.Failed)
+	kind := corev1.EventTypeNormal
+	if after.Phase == releasev1alpha1.PhaseFailed {
+		kind = corev1.EventTypeWarning
+	}
+	r.Recorder.Eventf(group, nil, kind, after.Reason, string(after.Phase), "%s", after.Message)
+}
+
+func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
+	state := rollout.State{Phase: s.Phase, Stable: s.StableRevision, Candidate: s.CandidateRevision,
+		Failed: s.FailedRevision, Reason: s.Reason, Message: s.Message}
+	if s.PhaseStartedAt != nil {
+		state.Since = s.PhaseStartedAt.Time
+	}
+	return state
+}
+
+func record(s *releasev1alpha1.ReleaseGroupStatus, state rollout.State) {
+	s.Phase, s.Reason, s.Message = state.Phase, state.Reason, state.Message
+	s.StableRevision, s.CandidateRevision, s.FailedRevision = state.Stable, state.Candidate, state.Failed
+	if !state.Since.IsZero() {
+		since := metav1.NewTime(state.Since).Rfc3339Copy()
+		s.PhaseStartedAt = &since
+	}
+}
+
+// allAvailable reports whether every member in the spec has its full replica count available in revision rev.
+func allAvailable(group *releasev1alpha1.ReleaseGroup, rev string, deployments []appsv1.Deployment) bool {
+	if rev == "" {
+		return false
+	}
+	byName := map[string]*appsv1.Deployment{}
+	for i := range deployments {
+		byName[deployments[i].Name] = &deployments[i]
+	}
+	for _, m := range group.Spec.Members {
+		d, ok := byName[deploymentName(group, m.Name, rev)]
+		if !ok || d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas < replicas(m) {
+			return false
+		}
+	}
+	return true
+}
+
+func memberStatuses(deployments []appsv1.Deployment) []releasev1alpha1.MemberStatus {
+	var out []releasev1alpha1.MemberStatus
+	for _, d := range deployments {
+		if !d.DeletionTimestamp.IsZero() {
+			continue
+		}
+		out = append(out, releasev1alpha1.MemberStatus{Name: d.Labels[LabelMember], Revision: d.Labels[LabelRevision],
+			Desired: *d.Spec.Replicas, Available: d.Status.AvailableReplicas})
+	}
+	slices.SortFunc(out, func(a, b releasev1alpha1.MemberStatus) int {
+		return cmp.Or(cmp.Compare(a.Revision, b.Revision), cmp.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
+// SetupWithManager registers the controller.
+func (r *ReleaseGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.BlockedRetry == 0 {
+		r.BlockedRetry = defaultBlockedRetry
+	}
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&releasev1alpha1.ReleaseGroup{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
+		Named("releasegroup").
+		Complete(r)
+}

@@ -1,0 +1,4 @@
+## Append samples of your project ##
+resources:
+- release_v1alpha1_releasegroup.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

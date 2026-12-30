@@ -1,0 +1,33 @@
+apiVersion: release.podmap.dev/v1alpha1
+kind: ReleaseGroup
+metadata:
+  name: shop
+spec:
+  entry: web
+  members:
+    - name: web
+      port: 8080
+      replicas: 2
+      template: &template
+        spec:
+          containers:
+            - name: app
+              image: hashicorp/http-echo:1.0
+              args: ["-listen=:8080", "-text=v1"]
+              readinessProbe:
+                httpGet: {path: /, port: 8080}
+                periodSeconds: 1
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {memory: 32Mi}
+    - name: orders
+      port: 8080
+      replicas: 2
+      template: *template
+    - name: pricing
+      port: 8080
+      replicas: 2
+      template: *template
+  rollout:
+    readyDeadline: 1m
+    drainPeriod: 10s
