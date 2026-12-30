@@ -60,7 +60,8 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 
 - A release temporarily runs two full sets of pods.
 - Both versions share the same databases and queues. podmap does not help with schema migrations.
-- A member's port cannot change. To move ports, add a member with a new name.
+- A member's port cannot change while its pods are running. To move ports, add a member with a new name.
+- Resource quantities may use exponents of at most two digits, such as `1e3`.
 - podmap creates the Deployments itself; it does not adopt existing ones.
 
 ## Alternatives

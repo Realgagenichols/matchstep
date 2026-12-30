@@ -42,6 +42,9 @@ const (
 	LabelRevision = "podmap.dev/revision"
 )
 
+// annotationPort records on each Deployment which port its pods were released with.
+const annotationPort = "podmap.dev/port"
+
 // blockedError is a problem retrying alone cannot fix. Its text is safe to log and show in status.
 type blockedError struct{ msg string }
 
@@ -56,7 +59,7 @@ func (r *ReleaseGroupReconciler) apply(
 	// so remember the block, carry on, and report it at the end.
 	var blocked *blockedError
 	for _, m := range group.Spec.Members {
-		if err := r.ensureService(ctx, group, m); err != nil && !errors.As(err, &blocked) {
+		if err := r.ensureService(ctx, group, m, deployments); err != nil && !errors.As(err, &blocked) {
 			return err
 		}
 	}
@@ -100,7 +103,7 @@ func ownedDeployments(
 }
 
 func (r *ReleaseGroupReconciler) ensureService(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, m releasev1alpha1.Member,
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, m releasev1alpha1.Member, deployments []appsv1.Deployment,
 ) error {
 	want := corev1.ServiceSpec{
 		Selector: map[string]string{LabelGroup: group.Name, LabelMember: m.Name},
@@ -122,9 +125,10 @@ func (r *ReleaseGroupReconciler) ensureService(
 	if !metav1.IsControlledBy(&svc, group) {
 		return notOurs("Service", m.Name)
 	}
-	if !servesPort(&svc, m.Port) {
+	if port := portInUse(m, deployments); port != "" {
 		// Admission refuses a direct port edit, but not removing a member and adding it back.
-		return &blockedError{fmt.Sprintf("Service %s already serves another port; a member's port cannot change", m.Name)}
+		return &blockedError{fmt.Sprintf(
+			"member %s still has pods running on port %s; its port cannot change while they are in use", m.Name, port)}
 	}
 	if equality.Semantic.DeepEqual(svc.Spec.Selector, want.Selector) && equality.Semantic.DeepEqual(svc.Spec.Ports, want.Ports) {
 		return nil
@@ -132,6 +136,17 @@ func (r *ReleaseGroupReconciler) ensureService(
 	patch := client.MergeFrom(svc.DeepCopy())
 	svc.Spec.Selector, svc.Spec.Ports = want.Selector, want.Ports
 	return safe(r.Patch(ctx, &svc, patch), "Service", m.Name)
+}
+
+// portInUse returns the port of an existing Deployment of the member that differs from the spec, if any.
+// Old revisions are cleaned up even while a group is blocked, so this clears by itself once they are gone.
+func portInUse(m releasev1alpha1.Member, deployments []appsv1.Deployment) string {
+	for _, d := range deployments {
+		if port := d.Annotations[annotationPort]; d.Labels[LabelMember] == m.Name && port != fmt.Sprint(m.Port) {
+			return port
+		}
+	}
+	return ""
 }
 
 func servesPort(svc *corev1.Service, port int32) bool {
@@ -173,8 +188,9 @@ func (r *ReleaseGroupReconciler) ensureDeployment(
 	maps.Copy(template.Labels, labels)
 	n := replicas(m)
 	return r.create(ctx, group, &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels},
-		Spec:       appsv1.DeploymentSpec{Replicas: &n, Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels,
+			Annotations: map[string]string{annotationPort: fmt.Sprint(m.Port)}},
+		Spec: appsv1.DeploymentSpec{Replicas: &n, Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
 	})
 }
 

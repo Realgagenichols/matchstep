@@ -122,12 +122,14 @@ func TestServicesSelectOneMember(t *testing.T) {
 	if err := w.Get(t.Context(), key, &s); err != nil {
 		t.Fatal(err)
 	}
+	s.Spec.Ports[0].Port = 81
 	s.Spec.Ports[0].TargetPort = intstr.FromInt32(1)
+	s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "extra", Port: 82})
 	if err := w.Update(t.Context(), &s); err != nil {
 		t.Fatal(err)
 	}
-	w.eventually("port restored", func() bool {
-		return w.Get(t.Context(), key, &s) == nil && s.Spec.Ports[0].TargetPort == intstr.FromInt32(8080)
+	w.eventually("ports restored", func() bool {
+		return w.Get(t.Context(), key, &s) == nil && servesPort(&s, 8080) && s.Spec.Ports[0].TargetPort == intstr.FromInt32(8080)
 	})
 }
 
@@ -343,15 +345,12 @@ func TestOutdatedAvailabilityDoesNotCount(t *testing.T) {
 
 // R1: a group Go cannot decode affects only itself, even across a controller restart.
 func TestUnreadableGroupAffectsOnlyItself(t *testing.T) {
-	const secret = "1e1.5"
+	const secret = "80801234567"
 	w := newWorld(t)
 	stop := w.startController()
 	healthy := w.install(w.group("healthy", "web"))
 
 	bad := map[string]func(container map[string]any){
-		"quantity": func(c map[string]any) {
-			c["resources"] = map[string]any{"limits": map[string]any{"cpu": secret}}
-		},
 		"probe": func(c map[string]any) {
 			c["readinessProbe"] = map[string]any{"httpGet": map[string]any{"port": int64(80801234567)}}
 		},
@@ -392,15 +391,15 @@ func TestUnreadableGroupAffectsOnlyItself(t *testing.T) {
 
 	fixed := newRawGroup()
 	fixed.SetNamespace(w.ns)
-	fixed.SetName("quantity")
-	fix := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec/members/0/template/spec/containers/0/resources"}]`))
+	fixed.SetName("probe")
+	fix := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec/members/0/template/spec/containers/0/readinessProbe"}]`))
 	if err := w.Patch(t.Context(), fixed, fix); err != nil {
 		t.Fatal(err)
 	}
-	if s := w.waitPhase("quantity", preparing).Status; s.CandidateRevision == "" {
+	if s := w.waitPhase("probe", preparing).Status; s.CandidateRevision == "" {
 		t.Errorf("status = %+v", s)
 	}
-	w.eventually("block cleared", func() bool { return blocked("quantity") == "" })
+	w.eventually("block cleared", func() bool { return blocked("probe") == "" })
 }
 
 // R1: removing a member and adding it back is not a way to change its port.
@@ -415,7 +414,9 @@ func TestPortCannotChangeByReAdding(t *testing.T) {
 		again.Port = 9090
 		g.Spec.Members = append(g.Spec.Members, again)
 	})
-	w.eventually("blocked", func() bool { return strings.Contains(w.get("shop").Status.Blocked, "port cannot change") })
+	w.eventually("blocked", func() bool {
+		return strings.Contains(w.get("shop").Status.Blocked, "orders still has pods running on port 8080")
+	})
 	var s corev1.Service
 	if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: "orders"}, &s); err != nil {
 		t.Fatal(err)
@@ -514,5 +515,62 @@ func TestDeploymentBeingDeletedDoesNotCount(t *testing.T) {
 	w.reconcile(r)
 	if s := w.get("shop").Status; s.Phase != preparing {
 		t.Errorf("promoted a revision that is being deleted: %+v", s)
+	}
+}
+
+// A member that is gone from every running revision can come back on another port.
+func TestPortIsFreeOnceTheOldPodsAreGone(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	w.install(w.group("shop", "web", "orders"))
+	w.edit("shop", func(g *group) { g.Spec.Members = g.Spec.Members[:1] })
+	b := w.waitPhase("shop", preparing).Status.CandidateRevision
+	w.waitDeployed("shop", b, 1)
+	w.makeAvailable("shop", b)
+	w.waitPhase("shop", draining)
+	w.edit("shop", func(g *group) { // while the old orders pods still run
+		again := member("orders")
+		again.Port = 9090
+		g.Spec.Members = append(g.Spec.Members, again)
+	})
+	c := w.waitPhase("shop", preparing).Status.CandidateRevision
+	w.waitDeployed("shop", c, 2)
+	w.makeAvailable("shop", c)
+	w.eventually("released on the new port", func() bool {
+		var s corev1.Service
+		if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: "orders"}, &s); err != nil {
+			t.Fatal(err)
+		}
+		status := w.get("shop").Status
+		return status.StableRevision == c && status.Blocked == "" && servesPort(&s, 9090)
+	})
+}
+
+// R1: a quantity with a huge exponent takes hours to parse, which would freeze every group.
+func TestSlowQuantitiesAreRejected(t *testing.T) {
+	w := newWorld(t)
+	try := func(cpu string) error {
+		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(w.group("shop", "web"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj := newRawGroup()
+		obj.Object["spec"] = u["spec"]
+		obj.SetNamespace(w.ns)
+		obj.SetGenerateName("shop-")
+		template := u["spec"].(map[string]any)["members"].([]any)[0].(map[string]any)["template"].(map[string]any)
+		container := template["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+		container["resources"] = map[string]any{"limits": map[string]any{"cpu": cpu}}
+		return w.Create(t.Context(), obj)
+	}
+	for _, bad := range []string{"1e-2147483647", "1E+999", "1e1.5"} {
+		if err := try(bad); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: want Invalid, got %v", bad, err)
+		}
+	}
+	for _, good := range []string{"1", "100m", "1.5", "1e3", "1e+3", "2E", "128Mi"} {
+		if err := try(good); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
 	}
 }

@@ -43,9 +43,13 @@ help: ## Display this help.
 
 ##@ Development
 
+SLOW_EXPONENT = ([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+)))
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd:maxDescLen=0,generateEmbeddedObjectMeta=true paths="./..." output:crd:artifacts:config=config/crd/bases
+	@# Kubernetes' own pattern allows quantities like 1e-2147483647, which take hours to parse and
+	@# would freeze the controller. Allow exponents of at most two digits.
+	perl -pi -e '$$n += s/\Q$(SLOW_EXPONENT)\E/([eE](\\+|-)?[0-9]{1,2})/g; END { die "quantity pattern not found\n" unless $$n }' config/crd/bases/*.yaml
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

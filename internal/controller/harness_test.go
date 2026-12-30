@@ -74,6 +74,7 @@ func run(m *testing.M) int {
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "starting envtest:", err)
+		_ = env.Stop() // the servers may be up even if installing the CRD failed
 		return 1
 	}
 	defer func() { _ = env.Stop() }()

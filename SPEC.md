@@ -18,7 +18,7 @@
 ### Must Have
 
 #### R1: Declare a group
-The system SHALL provide a namespaced `ReleaseGroup` resource listing members (name, port, replicas, pod template), exactly one entry member, and rollout settings. Invalid resources SHALL be rejected on admission. A member's port SHALL NOT change after creation, because both revisions share one Service.
+The system SHALL provide a namespaced `ReleaseGroup` resource listing members (name, port, replicas, pod template), exactly one entry member, and rollout settings. Invalid resources SHALL be rejected on admission. A member's port SHALL NOT change while any running revision uses it, because both revisions share one Service.
 
 ##### Scenario: Valid group
 - WHEN a group with three members and one entry member is applied
@@ -33,7 +33,7 @@ The system SHALL provide a namespaced `ReleaseGroup` resource listing members (n
 - THEN it is rejected
 
 ##### Scenario: Unreadable pod template
-- GIVEN the API server accepted a value the controller cannot decode, such as a malformed CPU quantity
+- GIVEN the API server accepted a value the controller cannot decode, such as an oversized probe port
 - WHEN the controller runs or restarts
 - THEN only that group is blocked, with the reason in its status, and every other group carries on
 
@@ -166,7 +166,7 @@ The system MAY check Prometheus metrics before advancing a step.
 
 ## Milestones
 
-- [ ] M1: Group lifecycle without traffic control — R1, R2, R3, R10, R11
+- [x] M1: Group lifecycle without traffic control — R1, R2, R3, R10, R11
 - [ ] M2: Matched routing and safe rollout — R4, R5, R6, R7, R8, R9
 - [ ] M3: Proof demo and polish — R12, S1
 
@@ -196,7 +196,7 @@ See `docs/design/podmap-design.md`.
 ## Test Strategy
 
 ### Scenario Coverage
-- [ ] R1, R2, R3, R10, R11 → unit tests and envtest (real API server, no cluster)
+- [x] R1, R2, R3, R10 (M1 phases), R11 → unit tests and envtest (real API server, no cluster)
 - [ ] R5–R9 → table tests on the state machine with a fake clock, plus envtest
 - [ ] R4, R5, R6, R8, S1 → end-to-end on kind with real Istio; generated YAML alone does not prove routing
 - [ ] R12 → the demo itself; the plain rollout is the control that proves the detector works
