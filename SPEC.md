@@ -189,7 +189,7 @@ The system MAY check Prometheus metrics before advancing a step.
 ## Milestones
 
 - [x] M1: Group lifecycle without traffic control — R1, R2, R3, R10, R11
-- [ ] M2: Matched routing and safe rollout — R4, R5, R6, R7, R8, R9
+- [x] M2: Matched routing and safe rollout — R4, R5, R6, R7, R8, R9
 - [ ] M3: Proof demo and polish — R12, S1
 
 ## Architecture
@@ -219,8 +219,9 @@ See `docs/design/podmap-design.md`.
 
 ### Scenario Coverage
 - [x] R1, R2, R3, R10 (M1 phases), R11 → unit tests and envtest (real API server, no cluster)
-- [ ] R5–R9 → table tests on the state machine with a fake clock, plus envtest
-- [ ] R4, R5, R6, R8, S1 → end-to-end on kind with real Istio; generated YAML alone does not prove routing
+- [x] R5–R9 → table tests on the state machine with a fake clock, plus envtest
+- [x] R4, R5, R6, R8 → end-to-end on kind with real Istio; generated YAML alone does not prove routing
+- [ ] S1 → end-to-end on kind
 - [ ] R12 → the demo itself; the plain rollout is the control that proves the detector works
 
 ### Acceptance Criteria

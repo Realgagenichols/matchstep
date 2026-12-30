@@ -187,7 +187,9 @@ func TestReleaseShiftsInStepsAndCleansUpInOrder(t *testing.T) {
 	w.always("no traffic while orders is not ready", func() bool { return w.split("web") == "web-"+a+":100" })
 	w.makeAvailable("shop", b)
 	w.waitPhase("shop", stable)
-	w.eventually("old Services removed", func() bool { return slices.Contains(j.read(), "deleted service orders-"+a) })
+	w.eventually("old Services removed", func() bool {
+		return slices.Contains(j.read(), "deleted service orders-"+a) && slices.Contains(j.read(), "deleted service web-"+a) && !w.hasSnapshot(a)
+	})
 
 	lines := j.read()
 	var splits []string

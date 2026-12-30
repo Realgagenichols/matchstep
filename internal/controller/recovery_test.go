@@ -324,6 +324,9 @@ func TestScalingUpMidShiftHolds(t *testing.T) {
 	for range 3 { // longer than both the pause and the unhealthy tolerance
 		w.always("held at 50", func() bool { return w.get("shop").Status.Weight == 50 })
 	}
+	if got := w.get("shop").Status.Message; !strings.Contains(got, "holding at 50%") {
+		t.Errorf("the hold is not explained: %q", got)
+	}
 	w.makeAvailable("shop", b)
 	w.waitPhase("shop", stable)
 	if got := w.get("shop").Status.StableRevision; got != b {
@@ -549,6 +552,28 @@ func TestNodePortServiceDoesNotStopReleases(t *testing.T) {
 	w.waitPhase("shop", stable)
 	if got := w.service("web").Spec; got.Selector[LabelRevision] != c || got.Ports[0].NodePort != port {
 		t.Errorf("web = %+v, want revision %s on node port %d", got, c, port)
+	}
+}
+
+// R4: Istio skips our rules on a port it does not take for HTTP, so nobody may change that.
+func TestPortProtocolIsRestored(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	w.shiftTo50()
+	s := w.service("orders")
+	s.Spec.Type = corev1.ServiceTypeNodePort
+	if err := w.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	port, tcp := s.Spec.Ports[0].NodePort, "tcp"
+	w.eventually("changed", func() bool {
+		s := w.service("orders")
+		s.Spec.Ports[0].AppProtocol = &tcp
+		return w.Update(t.Context(), s) == nil
+	})
+	w.eventually("restored", func() bool { return w.service("orders").Spec.Ports[0].AppProtocol == nil })
+	if got := w.service("orders").Spec.Ports[0].NodePort; got != port || port == 0 {
+		t.Errorf("node port = %d, want %d", got, port)
 	}
 }
 

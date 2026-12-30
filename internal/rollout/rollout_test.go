@@ -223,6 +223,21 @@ func TestHoldRestartsEvenWhileUnhealthy(t *testing.T) {
 	}
 }
 
+// R11: status says why a step is held, and stops saying so.
+func TestScaleUpHoldIsExplained(t *testing.T) {
+	s := State{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 50, Since: start, Message: "sending 50% of entry traffic to revision B"}
+	o := observed("B")
+	o.CandidateShrunk = false
+	held, _ := Next(s, o, start)
+	if !strings.Contains(held.Message, "holding at 50%") {
+		t.Errorf("message = %q", held.Message)
+	}
+	o.CandidateReady = true
+	if got, _ := Next(held, o, start); got.Message != s.Message {
+		t.Errorf("message after the hold = %q", got.Message)
+	}
+}
+
 // Whatever happens in whatever order, the promises in SPEC.md hold on every transition.
 func TestPromisesHoldUnderRandomEvents(t *testing.T) {
 	reached := map[string]int{}

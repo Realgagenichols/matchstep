@@ -140,10 +140,12 @@ func (w wantedService) matches(s *corev1.Service) bool {
 	return equality.Semantic.DeepEqual(s.Spec.Selector, w.selector) && w.portsMatch(s)
 }
 
-// portsMatch looks only at what podmap sets. The API server and users may fill in the rest, such as a node port.
+// portsMatch ignores node ports, which the API server fills in. It does not ignore appProtocol: that
+// overrides the port name, and Istio applies none of our rules to a port that is not HTTP.
 func (w wantedService) portsMatch(s *corev1.Service) bool {
 	return slices.EqualFunc(s.Spec.Ports, w.ports, func(a, b corev1.ServicePort) bool {
-		return a.Name == b.Name && a.Protocol == b.Protocol && a.Port == b.Port && a.TargetPort == b.TargetPort
+		return a.Name == b.Name && a.Protocol == b.Protocol && a.Port == b.Port && a.TargetPort == b.TargetPort &&
+			equality.Semantic.DeepEqual(a.AppProtocol, b.AppProtocol)
 	})
 }
 

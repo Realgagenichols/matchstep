@@ -150,9 +150,12 @@ func shifting(s State, o Observed, now time.Time) (State, time.Duration) {
 	switch {
 	case o.CandidateReady:
 		s.UnhealthySince = time.Time{}
+		if s.Message == s.scalingMessage() {
+			s.Message = s.weightMessage()
+		}
 	case !o.CandidateShrunk:
 		// Scaled up: the pods that passed before still serve, so hold here rather than roll back.
-		s.UnhealthySince = time.Time{}
+		s.UnhealthySince, s.Message = time.Time{}, s.scalingMessage()
 		return s, 0
 	default:
 		if s.UnhealthySince.IsZero() {
@@ -181,13 +184,20 @@ func shifting(s State, o Observed, now time.Time) (State, time.Duration) {
 	for _, step := range o.Steps {
 		if step.Weight > s.Weight {
 			s.Weight = step.Weight
-			return s.to(releasev1alpha1.PhaseShifting, now, ReasonStep,
-				fmt.Sprintf("sending %d%% of entry traffic to revision %s", s.Weight, s.Candidate)), max(step.Pause, podsPoll)
+			return s.to(releasev1alpha1.PhaseShifting, now, ReasonStep, s.weightMessage()), max(step.Pause, podsPoll)
 		}
 	}
 	s.Stable, s.Retiring, s.Candidate, s.Weight = s.Candidate, s.Stable, "", 0
 	return s.to(releasev1alpha1.PhaseDraining, now, ReasonPromoted,
 		fmt.Sprintf("revision %s is stable; revision %s is finishing its requests", s.Stable, s.Retiring)), o.DrainPeriod
+}
+
+func (s State) weightMessage() string {
+	return fmt.Sprintf("sending %d%% of entry traffic to revision %s", s.Weight, s.Candidate)
+}
+
+func (s State) scalingMessage() string {
+	return fmt.Sprintf("holding at %d%% until the added pods of revision %s are available", s.Weight, s.Candidate)
 }
 
 func removing(s State, o Observed, now time.Time) (State, time.Duration) {
