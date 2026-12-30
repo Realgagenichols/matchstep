@@ -131,6 +131,9 @@ func (w *world) startController() func() {
 		if err := <-done; err != nil {
 			w.t.Errorf("manager: %v", err)
 		}
+		if strings.Contains(w.logs.String(), "the object has been modified") {
+			w.t.Error("an expected write conflict was logged as an error")
+		}
 	})
 	w.t.Cleanup(stop)
 	return stop

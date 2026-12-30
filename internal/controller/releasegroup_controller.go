@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -38,7 +39,10 @@ import (
 	"github.com/Realgagenichols/podmap/internal/rollout"
 )
 
-const defaultBlockedRetry = 15 * time.Second
+const (
+	defaultBlockedRetry = 15 * time.Second
+	conflictRetry       = 100 * time.Millisecond
+)
 
 // ReleaseGroupReconciler moves ReleaseGroups through their releases.
 type ReleaseGroupReconciler struct {
@@ -61,6 +65,15 @@ type ReleaseGroupReconciler struct {
 // Saving comes first on purpose. A decision based on a stale read fails the save with a conflict
 // before it can touch anything, and a crash after the save resumes from the new state.
 func (r *ReleaseGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	result, err := r.reconcile(ctx, req)
+	if apierrors.IsConflict(err) {
+		// Expected when the cache is behind. Every step is safe to repeat, so look again shortly.
+		return ctrl.Result{RequeueAfter: conflictRetry}, nil
+	}
+	return result, err
+}
+
+func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var group releasev1alpha1.ReleaseGroup
 	if err := r.Get(ctx, req.NamespacedName, &group); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
