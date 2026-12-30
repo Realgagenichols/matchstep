@@ -110,7 +110,7 @@ demo-build: ## Build the demo service image for this machine's architecture.
 
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end tests on the cluster made by hack/dev-cluster.sh.
-	KUBECONFIG=$(shell pwd)/bin/kubeconfig go test -tags e2e -count=1 -timeout 9m ./test/e2e
+	KUBECONFIG=$(shell pwd)/bin/kubeconfig go test -tags e2e -count=1 -v -timeout 9m ./test/e2e
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.

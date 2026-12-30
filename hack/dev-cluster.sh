@@ -38,6 +38,9 @@ up)
     kind create cluster --name "$cluster" --wait 90s
     wait "$build"
   fi
+  # Each Istio proxy watches files, and the default of 128 watchers runs out at a few dozen pods.
+  # This changes the Docker VM until it restarts, not your computer.
+  docker exec "$cluster-control-plane" sysctl -qw fs.inotify.max_user_instances=2048
   fetch_istioctl
   load podmap:dev & load podmap-demo:dev &
   # Small requests, because this shares a laptop with everything else.

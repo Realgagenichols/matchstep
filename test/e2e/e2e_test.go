@@ -41,6 +41,13 @@ import (
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
 )
 
+func TestMain(m *testing.M) {
+	if err := releasev1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 const demoImage = "podmap-demo:dev"
 
 type stats struct {
@@ -69,9 +76,6 @@ func newSite(t *testing.T, rollout releasev1alpha1.RolloutSettings) *site {
 	}
 	if !strings.HasPrefix(cfg.Host, "https://127.0.0.1:") {
 		t.Fatalf("refusing to run against %s: not a local cluster", cfg.Host)
-	}
-	if err := releasev1alpha1.AddToScheme(scheme.Scheme); err != nil {
-		t.Fatal(err)
 	}
 	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	if err != nil {

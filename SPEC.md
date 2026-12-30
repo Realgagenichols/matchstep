@@ -9,7 +9,7 @@
 ## Terms
 
 - **Group:** the services declared in one `ReleaseGroup` resource.
-- **Revision:** one immutable version of the *whole group*, identified by a hash of every member's pod template.
+- **Revision:** one immutable version of the *whole group*, identified by a hash of the entry and every member's pod template.
 - **Stable / candidate:** the revision currently trusted / the revision being released.
 - **Entry member:** the one member where traffic enters the group and is split between revisions.
 
@@ -38,7 +38,7 @@ The system SHALL provide a namespaced `ReleaseGroup` resource listing members (n
 - THEN only that group is blocked, with the reason in its status, and every other group carries on
 
 #### R2: Group revisions
-The system SHALL derive one revision from all member pod templates, and create one Deployment per member per revision, labelled with group, member and revision.
+The system SHALL derive one revision from the entry and all member pod templates, and create one Deployment per member per revision, labelled with group, member and revision.
 
 ##### Scenario: One member changes
 - GIVEN a stable group
@@ -67,7 +67,7 @@ While two revisions exist, a group pod's call to another member SHALL reach only
 
 ##### Scenario: Caller outside the group
 - WHEN a workload outside the group calls a non-entry member during a rollout
-- THEN a stable pod answers
+- THEN a stable pod answers, even if the caller has no Istio proxy
 
 #### R5: Hold traffic until the whole candidate is ready
 The candidate SHALL receive no entry traffic until every member has its full replica count available and its routing rules are in place.
@@ -90,11 +90,11 @@ The system SHALL shift traffic by changing weights at the entry member only, fol
 - THEN the entry weight takes exactly those values in order
 
 #### R7: Safe route changes
-The system SHALL add routing targets before referencing them, and stop referencing them before removing them, waiting a propagation delay between the two.
+The system SHALL add routing targets before referencing them, and stop referencing them before removing them, waiting a propagation delay between the two. A new pod's routing rules SHALL exist before the pod does.
 
 ##### Scenario: Cleanup order
 - WHEN a rollout completes
-- THEN no routing rule references the old revision before its subset is removed, and its Deployments are deleted only after a drain period
+- THEN no entry traffic is routed to the old revision when its Deployments are deleted, that happens only after a drain period, and its Services outlive its pods
 
 #### R8: Roll back as a unit
 The system SHALL return all traffic to stable and remove every candidate Deployment if the candidate misses its ready deadline or loses availability during the shift. It SHALL NOT retry the failed revision until a pod template or rollout setting changes; scaling SHALL NOT trigger a retry.
@@ -179,16 +179,16 @@ The system MAY check Prometheus metrics before advancing a step.
 | `api/v1alpha1` | `ReleaseGroup` types and validation rules |
 | `internal/revision` | Pure: pod templates → revision hash |
 | `internal/rollout` | Pure state machine: observed state + clock → next phase and weight |
-| `internal/routing` | Pure: revisions + weight → Istio VirtualService and DestinationRule |
+| `internal/routing` | Pure: live revisions + weight → Istio VirtualServices |
 | `internal/controller` | Observes the cluster, calls the pure packages, applies the result |
 | `demo/` | Three small services, load generator, comparison script |
 
 ### Data Flow
 1. Input: a `ReleaseGroup` is applied or an owned object changes
 2. Processing: observe → decide next phase → build desired objects → apply
-3. Output: Deployments, Services, Istio rules, status and Events
+3. Output: Deployments, one Service per member per revision, VirtualServices, a stored snapshot of each live revision, status and Events
 
-Phases: `Preparing → Shifting → Draining → Stable`, with `RollingBack → Failed` reachable from Preparing and Shifting.
+Phases: `Preparing → Shifting → Draining → Removing → Stable`. A failed, replaced or reverted candidate goes `Shifting → RollingBack → Removing`, or straight to `Removing` if it never had traffic, then to `Failed` or `Stable`.
 
 ### Key Decisions
 See `docs/design/podmap-design.md`.

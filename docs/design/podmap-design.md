@@ -14,6 +14,12 @@ podmap's angle: no app changes, one resource, and a measured demonstration.
 
 **Match on the caller's revision label (`sourceLabels`), not a request header.** Headers need every app to forward them. The cost is that affinity breaks through a service outside the group. For `sourceLabels` to apply where a VirtualService lists gateways, `mesh` must be among them.
 
+**One Service per member per revision, not Istio subsets.** The usual approach puts all versions behind one Service and splits them with DestinationRule subsets. Callers without a proxy ignore subsets and would reach unready candidates. Here the main Service selects only the stable revision, so that caller gets stable too, and there is one kind of Istio object instead of two. The cost is more Services.
+
+**Every live revision is stored in a ControllerRevision.** Rollback depends on the old revision, but the spec only describes the new one. The snapshot lets podmap rebuild and route to a revision the spec no longer mentions. It also outranks the spec for running pods, for example on ports.
+
+**Every hold restarts while the rules in the cluster are not the intended ones.** Waiting five seconds for propagation means nothing if the update was refused.
+
 **podmap owns the Deployments.** Alternatives were adopting existing Deployments (as Flagger does) or driving several Argo Rollouts. Owning them gives immutable revisions and the smallest state machine. The cost is migration effort for real users, acceptable for a portfolio project.
 
 **Run two full sets during a rollout.** Scaling both sides gradually risks a few new pods receiving more traffic than they can take. The cost is double capacity during a release. N1 can relax this.
