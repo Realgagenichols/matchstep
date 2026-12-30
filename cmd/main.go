@@ -157,6 +157,7 @@ func main() {
 
 	if err := (&controller.ReleaseGroupReconciler{
 		Client:   mgr.GetClient(),
+		Live:     mgr.GetAPIReader(),
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("podmap"),
 	}).SetupWithManager(mgr); err != nil {

@@ -118,7 +118,7 @@ func (w *world) startController() func() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	r := &ReleaseGroupReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+	r := &ReleaseGroupReconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("podmap"), BlockedRetry: 200 * time.Millisecond}
 	if err := r.SetupWithManager(mgr); err != nil {
 		w.t.Fatal(err)
@@ -152,8 +152,8 @@ func (w *world) group(name string, members ...string) *releasev1alpha1.ReleaseGr
 		g.Spec.Members = append(g.Spec.Members, member(m))
 	}
 	g.Spec.Entry = members[0]
-	g.Spec.Rollout.ReadyDeadline = metav1.Duration{Duration: time.Minute}
-	g.Spec.Rollout.DrainPeriod = metav1.Duration{Duration: 2 * time.Second}
+	g.Spec.Rollout.ReadyDeadline = &metav1.Duration{Duration: time.Minute}
+	g.Spec.Rollout.DrainPeriod = &metav1.Duration{Duration: 2 * time.Second}
 	return g
 }
 

@@ -205,7 +205,7 @@ func TestMissedDeadlineRemovesOnlyTheCandidate(t *testing.T) {
 	w.startController()
 	old := w.install(w.group("shop", "web", "orders"))
 	w.edit("shop", func(g *group) {
-		g.Spec.Rollout.ReadyDeadline.Duration = 2 * time.Second
+		g.Spec.Rollout.ReadyDeadline = &metav1.Duration{Duration: 2 * time.Second}
 		g.Spec.Members[0].Template.Spec.Containers[0].Image = "web:broken"
 	})
 	g := w.waitPhase("shop", failed)

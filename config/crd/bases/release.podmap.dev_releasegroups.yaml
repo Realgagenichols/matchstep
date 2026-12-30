@@ -4013,6 +4013,11 @@ spec:
                   - port
                   - template
                   type: object
+                  x-kubernetes-validations:
+                  - fieldPath: .port
+                    message: port cannot be changed; add a member with a new name
+                      instead
+                    rule: self.port == oldSelf.port
                 maxItems: 16
                 minItems: 1
                 type: array
@@ -4025,9 +4030,15 @@ spec:
                   drainPeriod:
                     default: 30s
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a duration such as 30s or 5m
+                      rule: duration(self) >= duration('0s')
                   readyDeadline:
                     default: 5m
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a positive duration such as 30s or 5m
+                      rule: duration(self) > duration('0s')
                   steps:
                     default:
                     - pause: 30s
@@ -4039,6 +4050,9 @@ spec:
                       properties:
                         pause:
                           type: string
+                          x-kubernetes-validations:
+                          - message: must be a duration such as 30s or 5m
+                            rule: duration(self) >= duration('0s')
                         weight:
                           format: int32
                           maximum: 100
@@ -4071,6 +4085,8 @@ spec:
               blocked:
                 type: string
               candidateRevision:
+                type: string
+              failedAttempt:
                 type: string
               failedRevision:
                 type: string

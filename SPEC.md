@@ -18,7 +18,7 @@
 ### Must Have
 
 #### R1: Declare a group
-The system SHALL provide a namespaced `ReleaseGroup` resource listing members (name, port, replicas, pod template), exactly one entry member, and rollout settings. Invalid resources SHALL be rejected on admission.
+The system SHALL provide a namespaced `ReleaseGroup` resource listing members (name, port, replicas, pod template), exactly one entry member, and rollout settings. Invalid resources SHALL be rejected on admission. A member's port SHALL NOT change after creation, because both revisions share one Service.
 
 ##### Scenario: Valid group
 - WHEN a group with three members and one entry member is applied
@@ -27,6 +27,10 @@ The system SHALL provide a namespaced `ReleaseGroup` resource listing members (n
 ##### Scenario: Invalid group
 - WHEN a group has duplicate member names, an entry naming no member, or steps that are not strictly increasing and ending at 100
 - THEN the API server rejects it with a message naming the bad field
+
+##### Scenario: Malformed duration
+- WHEN a duration such as `1d` or `-5m` is applied
+- THEN it is rejected, because one undecodable object would stop the controller for every group
 
 #### R2: Group revisions
 The system SHALL derive one revision from all member pod templates, and create one Deployment per member per revision, labelled with group, member and revision.
@@ -88,7 +92,7 @@ The system SHALL add routing targets before referencing them, and stop referenci
 - THEN no routing rule references the old revision before its subset is removed, and its Deployments are deleted only after a drain period
 
 #### R8: Roll back as a unit
-The system SHALL return all traffic to stable and remove every candidate Deployment if the candidate misses its ready deadline or loses availability during the shift. It SHALL NOT retry the failed revision until the spec changes.
+The system SHALL return all traffic to stable and remove every candidate Deployment if the candidate misses its ready deadline or loses availability during the shift. It SHALL NOT retry the failed revision until a pod template or rollout setting changes; scaling SHALL NOT trigger a retry.
 
 ##### Scenario: Failure mid-shift
 - GIVEN the candidate has 50% of traffic

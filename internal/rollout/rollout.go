@@ -41,14 +41,20 @@ type State struct {
 	Stable    string
 	Candidate string
 	Failed    string
-	Reason    string
-	Message   string
+	// FailedAttempt is the Observed.Attempt that failed.
+	FailedAttempt string
+	Reason        string
+	Message       string
 }
 
 // Observed is what the controller sees right now.
 type Observed struct {
 	// Desired is the revision computed from the spec.
 	Desired string
+	// Attempt changes when a failed revision may be tried again.
+	Attempt string
+	// Blocked says what is stopping the group's objects from being created, if anything.
+	Blocked string
 	// CandidateReady is true when every member of State.Candidate is fully available.
 	CandidateReady bool
 	ReadyDeadline  time.Duration
@@ -72,12 +78,14 @@ func Next(s State, o Observed, now time.Time) (State, time.Duration) {
 		switch o.Desired {
 		case s.Stable:
 			if s.Phase == releasev1alpha1.PhaseFailed {
-				s.Failed = ""
+				s.Failed, s.FailedAttempt = "", ""
 				return s.to(releasev1alpha1.PhaseStable, now, ReasonReverted, "spec matches the stable revision again"), 0
 			}
 			return s, 0
 		case s.Failed:
-			return s, 0
+			if o.Attempt == s.FailedAttempt {
+				return s, 0
+			}
 		}
 		return s.prepare(o, now, ReasonNewRevision), o.ReadyDeadline
 	}
@@ -91,7 +99,7 @@ func preparing(s State, o Observed, now time.Time) (State, time.Duration) {
 		}
 		return s.prepare(o, now, ReasonSuperseded), o.ReadyDeadline
 	}
-	if o.CandidateReady {
+	if o.CandidateReady && o.Blocked == "" {
 		first := s.Stable == ""
 		s.Stable, s.Candidate = s.Candidate, ""
 		if first {
@@ -103,13 +111,17 @@ func preparing(s State, o Observed, now time.Time) (State, time.Duration) {
 	if left := s.Since.Add(o.ReadyDeadline).Sub(now); left > 0 {
 		return s, left
 	}
-	s.Failed, s.Candidate = s.Candidate, ""
+	s.Failed, s.FailedAttempt, s.Candidate = s.Candidate, o.Attempt, ""
+	why := fmt.Sprintf("revision %s was not fully available within %s", s.Failed, o.ReadyDeadline)
+	if o.Blocked != "" {
+		why += " (" + o.Blocked + ")"
+	}
 	return s.to(releasev1alpha1.PhaseFailed, now, ReasonDeadlineExceeded,
-		fmt.Sprintf("revision %s was not fully available within %s", s.Failed, o.ReadyDeadline)), 0
+		why+"; change a pod template or rollout setting to try again"), 0
 }
 
 func (s State) prepare(o Observed, now time.Time, reason string) State {
-	s.Candidate, s.Failed = o.Desired, ""
+	s.Candidate, s.Failed, s.FailedAttempt = o.Desired, "", ""
 	return s.to(releasev1alpha1.PhasePreparing, now, reason, "waiting for every member of revision "+o.Desired)
 }
 

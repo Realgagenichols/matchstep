@@ -17,6 +17,7 @@ limitations under the License.
 package rollout
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ func TestNext(t *testing.T) {
 	const deadline, drain = 5 * time.Minute, 30 * time.Second
 	tests := []struct {
 		name    string
+		blocked string
 		in      State
 		desired string
 		ready   bool
@@ -74,8 +76,14 @@ func TestNext(t *testing.T) {
 			phase: stable, stable: "A"},
 		{name: "stable sees a new revision", in: State{Phase: stable, Stable: "A"}, desired: "B",
 			phase: preparingP, stable: "A", candidate: "B", reason: ReasonNewRevision, wait: deadline},
-		{name: "failed revision is not retried", in: State{Phase: failed, Stable: "A", Failed: "B"}, desired: "B", after: time.Hour,
+		{name: "failed revision is not retried", in: State{Phase: failed, Stable: "A", Failed: "B", FailedAttempt: "now"}, desired: "B", after: time.Hour,
 			phase: failed, stable: "A", failed: "B"},
+		{name: "failed revision is retried with new settings", in: State{Phase: failed, Stable: "A", Failed: "B", FailedAttempt: "before"}, desired: "B",
+			phase: preparingP, stable: "A", candidate: "B", reason: ReasonNewRevision, wait: deadline},
+		{name: "blocked is never promoted", blocked: "why", in: State{Phase: preparingP, Stable: "A", Candidate: "B"}, desired: "B", ready: true, after: time.Minute,
+			phase: preparingP, stable: "A", candidate: "B", wait: 4 * time.Minute},
+		{name: "blocked past the deadline fails", blocked: "why", in: State{Phase: preparingP, Stable: "A", Candidate: "B"}, desired: "B", ready: true, after: deadline,
+			phase: failed, stable: "A", failed: "B", reason: ReasonDeadlineExceeded},
 		{name: "failed then fixed", in: State{Phase: failed, Stable: "A", Failed: "B"}, desired: "C",
 			phase: preparingP, stable: "A", candidate: "C", reason: ReasonNewRevision, wait: deadline},
 		{name: "failed then reverted", in: State{Phase: failed, Stable: "A", Failed: "B"}, desired: "A",
@@ -85,7 +93,7 @@ func TestNext(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.in.Since = start
 			now := start.Add(tt.after)
-			o := Observed{Desired: tt.desired, CandidateReady: tt.ready, ReadyDeadline: deadline, DrainPeriod: drain}
+			o := Observed{Desired: tt.desired, Attempt: "now", Blocked: tt.blocked, CandidateReady: tt.ready, ReadyDeadline: deadline, DrainPeriod: drain}
 			got, wait := Next(tt.in, o, now)
 
 			if wait != tt.wait {
@@ -98,9 +106,15 @@ func TestNext(t *testing.T) {
 				return
 			}
 			want := State{Phase: tt.phase, Since: now, Stable: tt.stable, Candidate: tt.candidate,
-				Failed: tt.failed, Reason: tt.reason, Message: got.Message}
+				Failed: tt.failed, FailedAttempt: got.FailedAttempt, Reason: tt.reason, Message: got.Message}
 			if got != want {
 				t.Errorf("got  %+v\nwant %+v", got, want)
+			}
+			if (got.Failed != "") != (got.FailedAttempt == "now") {
+				t.Errorf("failed %q but attempt %q", got.Failed, got.FailedAttempt)
+			}
+			if !strings.Contains(got.Message, tt.blocked) {
+				t.Errorf("message %q hides the cause %q", got.Message, tt.blocked)
 			}
 			if got.Message == "" {
 				t.Error("a phase change must explain itself")

@@ -52,34 +52,42 @@ func (r *ReleaseGroupReconciler) apply(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Deployment, desired string,
 ) error {
 	status := group.Status
+	// A blocked release must not stop podmap from looking after what is already running,
+	// so remember the block, carry on, and report it at the end.
+	var blocked *blockedError
 	for _, m := range group.Spec.Members {
-		if err := r.ensureService(ctx, group, m); err != nil {
+		if err := r.ensureService(ctx, group, m); err != nil && !errors.As(err, &blocked) {
 			return err
 		}
 	}
 	// Pod templates come from the spec, so only the desired revision can be created.
 	// Any other live revision already has its Deployments.
-	if desired == status.StableRevision || desired == status.CandidateRevision {
+	if blocked == nil && (desired == status.StableRevision || desired == status.CandidateRevision) {
 		for _, m := range group.Spec.Members {
-			if err := r.ensureDeployment(ctx, group, m, desired, deployments); err != nil {
+			if err := r.ensureDeployment(ctx, group, m, desired, deployments); err != nil && !errors.As(err, &blocked) {
 				return err
 			}
 		}
 	}
-	if err := r.scale(ctx, group, deployments); err != nil {
+	if err := r.scale(ctx, group, deployments); err != nil && !errors.As(err, &blocked) {
 		return err
 	}
-	if status.Phase == releasev1alpha1.PhaseDraining {
-		return nil
+	if status.Phase != releasev1alpha1.PhaseDraining {
+		if err := r.cleanUp(ctx, group, deployments); err != nil {
+			return err
+		}
 	}
-	return r.cleanUp(ctx, group, deployments)
+	if blocked != nil {
+		return blocked
+	}
+	return nil
 }
 
-func (r *ReleaseGroupReconciler) ownedDeployments(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup,
+func ownedDeployments(
+	ctx context.Context, from client.Reader, group *releasev1alpha1.ReleaseGroup,
 ) ([]appsv1.Deployment, error) {
 	var list appsv1.DeploymentList
-	if err := r.List(ctx, &list, client.InNamespace(group.Namespace), client.MatchingLabels{LabelGroup: group.Name}); err != nil {
+	if err := from.List(ctx, &list, client.InNamespace(group.Namespace), client.MatchingLabels{LabelGroup: group.Name}); err != nil {
 		return nil, err
 	}
 	var owned []appsv1.Deployment
@@ -112,7 +120,7 @@ func (r *ReleaseGroupReconciler) ensureService(
 		return err
 	}
 	if !metav1.IsControlledBy(&svc, group) {
-		return &blockedError{fmt.Sprintf("Service %s already exists and does not belong to this group", m.Name)}
+		return notOurs("Service", m.Name)
 	}
 	if equality.Semantic.DeepEqual(svc.Spec.Selector, want.Selector) && equality.Semantic.DeepEqual(svc.Spec.Ports, want.Ports) {
 		return nil
@@ -160,7 +168,7 @@ func (r *ReleaseGroupReconciler) scale(
 		}
 		patch := client.MergeFrom(d.DeepCopy())
 		d.Spec.Replicas = &n
-		if err := client.IgnoreNotFound(r.Patch(ctx, d, patch)); err != nil {
+		if err := safe(client.IgnoreNotFound(r.Patch(ctx, d, patch)), "Deployment", d.Name); err != nil {
 			return err
 		}
 	}
@@ -214,27 +222,47 @@ func (r *ReleaseGroupReconciler) create(ctx context.Context, group *releasev1alp
 	if err := ctrl.SetControllerReference(group, obj, r.Scheme); err != nil {
 		return err
 	}
+	kind := strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1.")
 	err := r.Create(ctx, obj)
-	if apierrors.IsAlreadyExists(err) {
-		return nil // our cache is behind; its next update triggers another pass
+	if !apierrors.IsAlreadyExists(err) {
+		return safe(err, kind, obj.GetName())
 	}
-	return safe(err, strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1."), obj.GetName())
+	// Either our cache is behind, or someone else has the name.
+	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, group) {
+		return notOurs(kind, obj.GetName())
+	}
+	return nil
 }
 
-// safe turns a rejected object into an error that names the bad fields but not their values,
-// which can hold secrets from environment variables.
+func notOurs(kind, name string) error {
+	return &blockedError{fmt.Sprintf("%s %s already exists and does not belong to this group", kind, name)}
+}
+
+// safe turns a refusal by the API server into an error that names the reason and the bad fields.
+// It drops the server's message, which can quote secrets from environment variables.
+// Conflicts, throttling and server errors pass through, because retrying fixes those.
 func safe(err error, kind, name string) error {
-	if !apierrors.IsInvalid(err) {
+	var api apierrors.APIStatus
+	if !errors.As(err, &api) {
 		return err
 	}
-	var status apierrors.APIStatus
-	var fields []string
-	if errors.As(err, &status) && status.Status().Details != nil {
-		for _, c := range status.Status().Details.Causes {
-			fields = append(fields, fmt.Sprintf("%s (%s)", c.Field, c.Type))
+	status := api.Status()
+	refused := status.Code >= 400 && status.Code < 500
+	if !refused || apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) || apierrors.IsNotFound(err) || apierrors.IsTimeout(err) {
+		return err
+	}
+	parts := []string{fmt.Sprintf("%s %s was refused by the API server: %s", kind, name, status.Reason)}
+	if status.Details != nil {
+		for _, c := range status.Details.Causes {
+			if c.Field != "" {
+				parts = append(parts, fmt.Sprintf("%s (%s)", c.Field, c.Type))
+			}
 		}
 	}
-	return &blockedError{fmt.Sprintf("%s %s was rejected: %s", kind, name, strings.Join(fields, ", "))}
+	return &blockedError{strings.Join(parts, "; ")}
 }
 
 func deploymentName(group *releasev1alpha1.ReleaseGroup, member, rev string) string {

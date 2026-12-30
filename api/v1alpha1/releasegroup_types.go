@@ -23,6 +23,7 @@ import (
 )
 
 // Member is one service in the group.
+// +kubebuilder:validation:XValidation:rule="self.port == oldSelf.port",message="port cannot be changed; add a member with a new name instead",fieldPath=".port"
 type Member struct {
 	// Name is also the name of the Service other members call.
 	// +kubebuilder:validation:MinLength=1
@@ -30,7 +31,8 @@ type Member struct {
 	// +kubebuilder:validation:Pattern=`^[a-z]([-a-z0-9]*[a-z0-9])?$`
 	Name string `json:"name"`
 
-	// Port is the port the Service exposes and the pods listen on.
+	// Port is the port the Service exposes and the pods listen on. It cannot change: old and new pods
+	// share one Service, so changing it would cut off whichever revision still uses the other port.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port int32 `json:"port"`
@@ -52,8 +54,9 @@ type Step struct {
 	Weight int32 `json:"weight"`
 
 	// Pause is how long to hold this weight before the next step.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a duration such as 30s or 5m"
 	// +optional
-	Pause metav1.Duration `json:"pause,omitempty"`
+	Pause *metav1.Duration `json:"pause,omitempty"`
 }
 
 // RolloutSettings controls how a new revision replaces the old one.
@@ -70,13 +73,15 @@ type RolloutSettings struct {
 
 	// ReadyDeadline is how long a candidate has to become fully available.
 	// +kubebuilder:default="5m"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration such as 30s or 5m"
 	// +optional
-	ReadyDeadline metav1.Duration `json:"readyDeadline,omitempty"`
+	ReadyDeadline *metav1.Duration `json:"readyDeadline,omitempty"`
 
 	// DrainPeriod is how long the old revision is kept after it stops being used.
 	// +kubebuilder:default="30s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a duration such as 30s or 5m"
 	// +optional
-	DrainPeriod metav1.Duration `json:"drainPeriod,omitempty"`
+	DrainPeriod *metav1.Duration `json:"drainPeriod,omitempty"`
 }
 
 // ReleaseGroupSpec declares services that are released together.
@@ -108,7 +113,7 @@ const (
 	PhaseDraining Phase = "Draining"
 	// PhaseStable means exactly one revision exists and it is the wanted one.
 	PhaseStable Phase = "Stable"
-	// PhaseFailed means the wanted revision failed and will not be retried until the spec changes.
+	// PhaseFailed means the wanted revision failed and is not retried until a pod template or rollout setting changes.
 	PhaseFailed Phase = "Failed"
 )
 
@@ -137,6 +142,9 @@ type ReleaseGroupStatus struct {
 	CandidateRevision string `json:"candidateRevision,omitempty"`
 	// +optional
 	FailedRevision string `json:"failedRevision,omitempty"`
+	// FailedAttempt identifies the templates and rollout settings that failed.
+	// +optional
+	FailedAttempt string `json:"failedAttempt,omitempty"`
 	// Weight is the percentage of entry traffic assigned to the candidate.
 	// +optional
 	Weight int32 `json:"weight"`

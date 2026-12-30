@@ -48,9 +48,19 @@ func Of(members []releasev1alpha1.Member) (string, error) {
 	}
 	slices.SortFunc(in, func(a, b versioned) int { return cmp.Compare(a.Name, b.Name) })
 
-	raw, err := json.Marshal(in)
+	return hash(in)
+}
+
+// Attempt identifies one try at releasing a revision. A failed release is retried only when this
+// changes. Scaling does not change it, so scaling a failed group never brings back a bad revision.
+func Attempt(rev string, settings releasev1alpha1.RolloutSettings) (string, error) {
+	return hash([]any{rev, settings})
+}
+
+func hash(v any) (string, error) {
+	raw, err := json.Marshal(v)
 	if err != nil {
-		return "", fmt.Errorf("encoding member templates: %w", err)
+		return "", fmt.Errorf("encoding for hash: %w", err)
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:length], nil

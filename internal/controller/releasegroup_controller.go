@@ -47,6 +47,8 @@ const (
 // ReleaseGroupReconciler moves ReleaseGroups through their releases.
 type ReleaseGroupReconciler struct {
 	client.Client
+	// Live reads straight from the API server, for decisions a stale cache could get wrong.
+	Live     client.Reader
 	Scheme   *runtime.Scheme
 	Recorder events.EventRecorder
 	// BlockedRetry is how often to retry when something outside the group is in the way.
@@ -62,8 +64,8 @@ type ReleaseGroupReconciler struct {
 
 // Reconcile observes the group, decides the next state, saves it, then makes the cluster match it.
 //
-// Saving comes first on purpose. A decision based on a stale read fails the save with a conflict
-// before it can touch anything, and a crash after the save resumes from the new state.
+// Saving comes first on purpose. A decision based on a stale ReleaseGroup fails the save with a
+// conflict before it can touch anything, and a crash after the save resumes from the new state.
 func (r *ReleaseGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	result, err := r.reconcile(ctx, req)
 	if apierrors.IsConflict(err) {
@@ -86,17 +88,33 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	deployments, err := r.ownedDeployments(ctx, &group)
+	attempt, err := revision.Attempt(desired, group.Spec.Rollout)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	deployments, err := ownedDeployments(ctx, r.Client, &group)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	before := stateOf(group.Status)
+	ready := allAvailable(&group, before.Candidate, deployments)
+	if ready {
+		// The cache can still list Deployments that are already deleted. Promotion is what removes
+		// the old revision, so check the real objects first.
+		live, err := ownedDeployments(ctx, r.Live, &group)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		ready = allAvailable(&group, before.Candidate, live)
+	}
 	after, wait := rollout.Next(before, rollout.Observed{
 		Desired:        desired,
-		CandidateReady: allAvailable(&group, before.Candidate, deployments),
-		ReadyDeadline:  group.Spec.Rollout.ReadyDeadline.Duration,
-		DrainPeriod:    group.Spec.Rollout.DrainPeriod.Duration,
+		Attempt:        attempt,
+		Blocked:        group.Status.Blocked,
+		CandidateReady: ready,
+		ReadyDeadline:  durationOf(group.Spec.Rollout.ReadyDeadline),
+		DrainPeriod:    durationOf(group.Spec.Rollout.DrainPeriod),
 	}, time.Now())
 
 	status := group.Status.DeepCopy()
@@ -160,7 +178,7 @@ func (r *ReleaseGroupReconciler) announce(
 
 func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 	state := rollout.State{Phase: s.Phase, Stable: s.StableRevision, Candidate: s.CandidateRevision,
-		Failed: s.FailedRevision, Reason: s.Reason, Message: s.Message}
+		Failed: s.FailedRevision, FailedAttempt: s.FailedAttempt, Reason: s.Reason, Message: s.Message}
 	if s.PhaseStartedAt != nil {
 		state.Since = s.PhaseStartedAt.Time
 	}
@@ -170,6 +188,7 @@ func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 func record(s *releasev1alpha1.ReleaseGroupStatus, state rollout.State) {
 	s.Phase, s.Reason, s.Message = state.Phase, state.Reason, state.Message
 	s.StableRevision, s.CandidateRevision, s.FailedRevision = state.Stable, state.Candidate, state.Failed
+	s.FailedAttempt = state.FailedAttempt
 	if !state.Since.IsZero() {
 		since := metav1.NewTime(state.Since).Rfc3339Copy()
 		s.PhaseStartedAt = &since
@@ -187,7 +206,7 @@ func allAvailable(group *releasev1alpha1.ReleaseGroup, rev string, deployments [
 	}
 	for _, m := range group.Spec.Members {
 		d, ok := byName[deploymentName(group, m.Name, rev)]
-		if !ok || d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas < replicas(m) {
+		if !ok || !d.DeletionTimestamp.IsZero() || d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas < replicas(m) {
 			return false
 		}
 	}
@@ -207,6 +226,14 @@ func memberStatuses(deployments []appsv1.Deployment) []releasev1alpha1.MemberSta
 		return cmp.Or(cmp.Compare(a.Revision, b.Revision), cmp.Compare(a.Name, b.Name))
 	})
 	return out
+}
+
+// durationOf reads a setting the API server has already defaulted.
+func durationOf(d *metav1.Duration) time.Duration {
+	if d == nil {
+		return 0
+	}
+	return d.Duration
 }
 
 // SetupWithManager registers the controller.

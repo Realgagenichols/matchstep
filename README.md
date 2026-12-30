@@ -33,7 +33,7 @@ podmap hashes all the pod templates into one **revision**. Change any of them an
 | `Preparing` | The new set is starting |
 | `Draining` | The new set is stable; the old one is kept briefly |
 | `Stable` | Only the wanted revision is running |
-| `Failed` | The new set was removed; it is not retried until the spec changes |
+| `Failed` | The new set was removed; it is not retried until a pod template or rollout setting changes |
 
 ## Try it
 
@@ -60,6 +60,7 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 
 - A release temporarily runs two full sets of pods.
 - Both versions share the same databases and queues. podmap does not help with schema migrations.
+- A member's port cannot change. To move ports, add a member with a new name.
 - podmap creates the Deployments itself; it does not adopt existing ones.
 
 ## Alternatives
