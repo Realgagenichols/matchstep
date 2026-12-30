@@ -32,6 +32,9 @@ spec:
     - jsonPath: .status.reason
       name: Reason
       type: string
+    - jsonPath: .status.blocked
+      name: Blocked
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date

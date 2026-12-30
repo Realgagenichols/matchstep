@@ -30,7 +30,12 @@ The system SHALL provide a namespaced `ReleaseGroup` resource listing members (n
 
 ##### Scenario: Malformed duration
 - WHEN a duration such as `1d` or `-5m` is applied
-- THEN it is rejected, because one undecodable object would stop the controller for every group
+- THEN it is rejected
+
+##### Scenario: Unreadable pod template
+- GIVEN the API server accepted a value the controller cannot decode, such as a malformed CPU quantity
+- WHEN the controller runs or restarts
+- THEN only that group is blocked, with the reason in its status, and every other group carries on
 
 #### R2: Group revisions
 The system SHALL derive one revision from all member pod templates, and create one Deployment per member per revision, labelled with group, member and revision.

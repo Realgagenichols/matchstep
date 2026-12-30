@@ -53,9 +53,9 @@ type Observed struct {
 	Desired string
 	// Attempt changes when a failed revision may be tried again.
 	Attempt string
-	// Blocked says what is stopping the group's objects from being created, if anything.
+	// Blocked says what the controller could not do on its last pass. It only explains a failure.
 	Blocked string
-	// CandidateReady is true when every member of State.Candidate is fully available.
+	// CandidateReady is true when every member of State.Candidate is fully available and reachable.
 	CandidateReady bool
 	ReadyDeadline  time.Duration
 	DrainPeriod    time.Duration
@@ -99,7 +99,7 @@ func preparing(s State, o Observed, now time.Time) (State, time.Duration) {
 		}
 		return s.prepare(o, now, ReasonSuperseded), o.ReadyDeadline
 	}
-	if o.CandidateReady && o.Blocked == "" {
+	if o.CandidateReady {
 		first := s.Stable == ""
 		s.Stable, s.Candidate = s.Candidate, ""
 		if first {

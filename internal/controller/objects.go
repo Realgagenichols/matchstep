@@ -122,12 +122,38 @@ func (r *ReleaseGroupReconciler) ensureService(
 	if !metav1.IsControlledBy(&svc, group) {
 		return notOurs("Service", m.Name)
 	}
+	if !servesPort(&svc, m.Port) {
+		// Admission refuses a direct port edit, but not removing a member and adding it back.
+		return &blockedError{fmt.Sprintf("Service %s already serves another port; a member's port cannot change", m.Name)}
+	}
 	if equality.Semantic.DeepEqual(svc.Spec.Selector, want.Selector) && equality.Semantic.DeepEqual(svc.Spec.Ports, want.Ports) {
 		return nil
 	}
 	patch := client.MergeFrom(svc.DeepCopy())
 	svc.Spec.Selector, svc.Spec.Ports = want.Selector, want.Ports
 	return safe(r.Patch(ctx, &svc, patch), "Service", m.Name)
+}
+
+func servesPort(svc *corev1.Service, port int32) bool {
+	return len(svc.Spec.Ports) == 1 && svc.Spec.Ports[0].Port == port
+}
+
+// servicesInPlace reports whether every member's Service exists, is ours and serves the right port.
+func (r *ReleaseGroupReconciler) servicesInPlace(ctx context.Context, group *releasev1alpha1.ReleaseGroup) (bool, error) {
+	for _, m := range group.Spec.Members {
+		var svc corev1.Service
+		err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: m.Name}, &svc)
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !metav1.IsControlledBy(&svc, group) || !servesPort(&svc, m.Port) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (r *ReleaseGroupReconciler) ensureDeployment(
@@ -156,6 +182,7 @@ func (r *ReleaseGroupReconciler) ensureDeployment(
 func (r *ReleaseGroupReconciler) scale(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Deployment,
 ) error {
+	var blocked *blockedError
 	want := map[string]int32{}
 	for _, m := range group.Spec.Members {
 		want[m.Name] = replicas(m)
@@ -168,9 +195,12 @@ func (r *ReleaseGroupReconciler) scale(
 		}
 		patch := client.MergeFrom(d.DeepCopy())
 		d.Spec.Replicas = &n
-		if err := safe(client.IgnoreNotFound(r.Patch(ctx, d, patch)), "Deployment", d.Name); err != nil {
+		if err := safe(client.IgnoreNotFound(r.Patch(ctx, d, patch)), "Deployment", d.Name); err != nil && !errors.As(err, &blocked) {
 			return err
 		}
+	}
+	if blocked != nil {
+		return blocked
 	}
 	return nil
 }

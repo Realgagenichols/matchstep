@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -76,12 +78,19 @@ func (r *ReleaseGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var group releasev1alpha1.ReleaseGroup
-	if err := r.Get(ctx, req.NamespacedName, &group); err != nil {
+	raw := newRawGroup()
+	if err := r.Get(ctx, req.NamespacedName, raw); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !group.DeletionTimestamp.IsZero() {
+	if raw.GetDeletionTimestamp() != nil {
 		return ctrl.Result{}, nil // owner references clean up the rest
+	}
+	group, problem, err := decode(raw)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if problem != "" {
+		return ctrl.Result{}, r.reportUnreadable(ctx, raw, problem) // an edit will wake us
 	}
 
 	desired, err := revision.Of(group.Spec.Members)
@@ -107,6 +116,12 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, err
 		}
 		ready = allAvailable(&group, before.Candidate, live)
+	}
+	if ready {
+		// Available pods are no use if a member's Service belongs to someone else.
+		if ready, err = r.servicesInPlace(ctx, &group); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	after, wait := rollout.Next(before, rollout.Observed{
 		Desired:        desired,
@@ -152,6 +167,54 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 	return ctrl.Result{RequeueAfter: wait}, nil
+}
+
+// newRawGroup returns an untyped ReleaseGroup. The controller watches and reads groups untyped because
+// the API server accepts values Go cannot decode, such as a malformed quantity in a pod template.
+// With a typed watch, one such object would stop the controller for every group in the cluster.
+func newRawGroup() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(releasev1alpha1.GroupVersion.WithKind("ReleaseGroup"))
+	return u
+}
+
+// decode returns the typed group, or a description of why its content cannot be read.
+// The description never includes the offending value.
+func decode(raw *unstructured.Unstructured) (group releasev1alpha1.ReleaseGroup, problem string, err error) {
+	data, err := raw.MarshalJSON()
+	if err != nil {
+		return group, "", err
+	}
+	// Not runtime.DefaultUnstructuredConverter, which can silently wrap a number that is too large.
+	if err := json.Unmarshal(data, &group); err != nil {
+		problem = "a value in the spec has an invalid format; check quantities, durations and ports"
+		var wrongType *json.UnmarshalTypeError
+		if errors.As(err, &wrongType) && wrongType.Field != "" {
+			problem = "invalid value at " + wrongType.Field
+		}
+	}
+	return group, problem, nil
+}
+
+func (r *ReleaseGroupReconciler) reportUnreadable(ctx context.Context, raw *unstructured.Unstructured, problem string) error {
+	if was, _, _ := unstructured.NestedString(raw.Object, "status", "blocked"); was == problem {
+		return nil
+	}
+	patch := client.MergeFrom(raw.DeepCopy())
+	if _, found, _ := unstructured.NestedFieldNoCopy(raw.Object, "status", "weight"); !found {
+		if err := unstructured.SetNestedField(raw.Object, int64(0), "status", "weight"); err != nil {
+			return err
+		}
+	}
+	if err := unstructured.SetNestedField(raw.Object, problem, "status", "blocked"); err != nil {
+		return err
+	}
+	if err := r.Status().Patch(ctx, raw, patch); err != nil {
+		return err
+	}
+	logf.FromContext(ctx).Info("Blocked", "why", problem)
+	r.Recorder.Eventf(raw, nil, corev1.EventTypeWarning, "Blocked", "Read", "%s", problem)
+	return nil
 }
 
 func (r *ReleaseGroupReconciler) saveStatus(
@@ -242,7 +305,7 @@ func (r *ReleaseGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.BlockedRetry = defaultBlockedRetry
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&releasev1alpha1.ReleaseGroup{}).
+		For(newRawGroup()).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Named("releasegroup").

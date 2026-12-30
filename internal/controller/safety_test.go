@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
@@ -276,9 +277,11 @@ func TestStaleGroupChangesNothing(t *testing.T) {
 	r := w.reconciler(interceptor.Funcs{Get: func(
 		ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
 	) error {
-		if g, ok := obj.(*group); ok {
-			stale.DeepCopyInto(g)
-			return nil
+		if g, ok := obj.(*unstructured.Unstructured); ok {
+			raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(stale)
+			g.Object = raw
+			g.SetGroupVersionKind(releasev1alpha1.GroupVersion.WithKind("ReleaseGroup"))
+			return err
 		}
 		return c.Get(ctx, key, obj, opts...)
 	}})
@@ -335,5 +338,181 @@ func TestOutdatedAvailabilityDoesNotCount(t *testing.T) {
 	w.reconcile(r)
 	if s := w.get("shop").Status; s.Phase != stable {
 		t.Fatalf("not promoted once current: %+v", s)
+	}
+}
+
+// R1: a group Go cannot decode affects only itself, even across a controller restart.
+func TestUnreadableGroupAffectsOnlyItself(t *testing.T) {
+	const secret = "1e1.5"
+	w := newWorld(t)
+	stop := w.startController()
+	healthy := w.install(w.group("healthy", "web"))
+
+	bad := map[string]func(container map[string]any){
+		"quantity": func(c map[string]any) {
+			c["resources"] = map[string]any{"limits": map[string]any{"cpu": secret}}
+		},
+		"probe": func(c map[string]any) {
+			c["readinessProbe"] = map[string]any{"httpGet": map[string]any{"port": int64(80801234567)}}
+		},
+	}
+	for name, spoil := range bad {
+		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(w.group(name, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := u["spec"].(map[string]any)["members"].([]any)[0].(map[string]any)["template"].(map[string]any)
+		spoil(template["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any))
+		obj := newRawGroup()
+		gvk := obj.GroupVersionKind()
+		obj.Object = u
+		obj.SetGroupVersionKind(gvk)
+		w.create(obj)
+	}
+	blocked := func(name string) string {
+		u := newRawGroup()
+		if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: name}, u); err != nil {
+			t.Fatal(err)
+		}
+		s, _, _ := unstructured.NestedString(u.Object, "status", "blocked")
+		return s
+	}
+	for name := range bad {
+		w.eventually(name+" explained", func() bool { return strings.Contains(blocked(name), "invalid") })
+		if strings.Contains(blocked(name), secret) {
+			t.Errorf("status quotes the value: %s", blocked(name))
+		}
+	}
+	stop()
+	w.startController()
+	w.edit("healthy", func(g *group) { g.Spec.Members[0].Template.Spec.Containers[0].Image = "web:v2" })
+	if s := w.waitPhase("healthy", preparing).Status; s.StableRevision != healthy {
+		t.Errorf("status = %+v", s)
+	}
+
+	fixed := newRawGroup()
+	fixed.SetNamespace(w.ns)
+	fixed.SetName("quantity")
+	fix := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec/members/0/template/spec/containers/0/resources"}]`))
+	if err := w.Patch(t.Context(), fixed, fix); err != nil {
+		t.Fatal(err)
+	}
+	if s := w.waitPhase("quantity", preparing).Status; s.CandidateRevision == "" {
+		t.Errorf("status = %+v", s)
+	}
+	w.eventually("block cleared", func() bool { return blocked("quantity") == "" })
+}
+
+// R1: removing a member and adding it back is not a way to change its port.
+func TestPortCannotChangeByReAdding(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	a := w.install(w.group("shop", "web", "orders"))
+	w.edit("shop", func(g *group) { g.Spec.Members = g.Spec.Members[:1] })
+	w.waitPhase("shop", preparing)
+	w.edit("shop", func(g *group) {
+		again := member("orders")
+		again.Port = 9090
+		g.Spec.Members = append(g.Spec.Members, again)
+	})
+	w.eventually("blocked", func() bool { return strings.Contains(w.get("shop").Status.Blocked, "port cannot change") })
+	var s corev1.Service
+	if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: "orders"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Spec.Ports[0].Port != 8080 || s.Spec.Ports[0].TargetPort != intstr.FromInt32(8080) {
+		t.Errorf("the Service moved away from the running pods: %+v", s.Spec.Ports)
+	}
+	if got := w.get("shop").Status.StableRevision; got != a {
+		t.Errorf("stable = %s, want %s", got, a)
+	}
+}
+
+// Available pods are not enough: every member's Service must be ours before promotion.
+func TestNoPromotionWithoutOurServices(t *testing.T) {
+	w := newWorld(t)
+	w.create(w.group("shop", "web"))
+	r := w.reconciler(interceptor.Funcs{})
+	w.reconcile(r)
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: w.ns}}
+	if err := w.Delete(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+	w.create(&corev1.Service{ObjectMeta: service.ObjectMeta, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}})
+	w.makeAvailable("shop", w.get("shop").Status.CandidateRevision)
+	w.reconcile(r)
+	if s := w.get("shop").Status; s.Phase != preparing {
+		t.Fatalf("promoted behind a foreign Service: %+v", s)
+	}
+}
+
+// A refusal to scale the old revision must not hold back a healthy new one, or other members.
+func TestRefusedScalingDoesNotStopPromotion(t *testing.T) {
+	w := newWorld(t)
+	w.create(w.group("shop", "orders", "web"))
+	r := w.reconciler(interceptor.Funcs{})
+	w.reconcile(r)
+	old := w.get("shop").Status.CandidateRevision
+	w.makeAvailable("shop", old)
+	w.reconcile(r)
+
+	n := int32(3)
+	w.edit("shop", func(g *group) {
+		for i := range g.Spec.Members {
+			g.Spec.Members[i].Replicas = &n
+		}
+		g.Spec.Members[0].Template.Spec.Containers[0].Image = "orders:v2"
+	})
+	refusing := w.reconciler(interceptor.Funcs{Patch: func(
+		ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
+	) error {
+		if obj.GetName() == "shop-orders-"+old { // the first in the list
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "deployments"}, obj.GetName(), errors.New("policy"))
+		}
+		return c.Patch(ctx, obj, patch, opts...)
+	}})
+	w.reconcile(refusing)
+	w.reconcile(refusing)
+	got := map[string]int32{}
+	for _, d := range w.deployments("shop") {
+		if d.Labels[LabelRevision] == old {
+			got[d.Labels[LabelMember]] = *d.Spec.Replicas
+		}
+	}
+	if want := map[string]int32{"orders": 1, "web": 3}; !reflect.DeepEqual(got, want) {
+		t.Errorf("old replicas = %v, want %v", got, want)
+	}
+	s := w.get("shop").Status
+	if !strings.Contains(s.Blocked, "refused") {
+		t.Errorf("refusal not reported: %+v", s)
+	}
+	w.makeAvailable("shop", s.CandidateRevision)
+	w.reconcile(refusing)
+	if s := w.get("shop").Status; s.Phase != draining {
+		t.Errorf("a healthy candidate was held back: %+v", s)
+	}
+}
+
+// A Deployment that is being deleted does not count, however available it looks.
+func TestDeploymentBeingDeletedDoesNotCount(t *testing.T) {
+	w := newWorld(t)
+	w.create(w.group("shop", "web"))
+	r := w.reconciler(interceptor.Funcs{})
+	w.reconcile(r)
+	w.makeAvailable("shop", w.get("shop").Status.CandidateRevision)
+	d := w.deployments("shop")[0]
+	d.Finalizers = []string{"podmap.dev/test"}
+	if err := w.Update(t.Context(), &d); err != nil {
+		t.Fatal(err)
+	}
+	w.makeAvailable("shop", w.get("shop").Status.CandidateRevision)
+	if err := w.Delete(t.Context(), &d); err != nil {
+		t.Fatal(err)
+	}
+	// Deleting bumps the generation; report it as observed so only the deletion mark can stop promotion.
+	w.makeAvailable("shop", w.get("shop").Status.CandidateRevision)
+	w.reconcile(r)
+	if s := w.get("shop").Status; s.Phase != preparing {
+		t.Errorf("promoted a revision that is being deleted: %+v", s)
 	}
 }

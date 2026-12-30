@@ -169,6 +169,7 @@ type ReleaseGroupStatus struct {
 // +kubebuilder:printcolumn:name="Candidate",type=string,JSONPath=`.status.candidateRevision`
 // +kubebuilder:printcolumn:name="Weight",type=integer,JSONPath=`.status.weight`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.reason`
+// +kubebuilder:printcolumn:name="Blocked",type=string,JSONPath=`.status.blocked`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="metadata.name must be at most 40 characters"
 

@@ -345,8 +345,10 @@ func TestProgressIsVisible(t *testing.T) {
 			t.Errorf("column %s = %v, want %v", column, row[column], want)
 		}
 	}
-	if _, ok := row["Candidate"]; !ok {
-		t.Error("no Candidate column")
+	for _, column := range []string{"Candidate", "Blocked"} {
+		if _, ok := row[column]; !ok {
+			t.Errorf("no %s column", column)
+		}
 	}
 
 	w.eventually("an Event per phase change", func() bool {
