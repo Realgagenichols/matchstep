@@ -37,6 +37,7 @@ import (
 
 const (
 	preparing = releasev1alpha1.PhasePreparing
+	shifting  = releasev1alpha1.PhaseShifting
 	draining  = releasev1alpha1.PhaseDraining
 	stable    = releasev1alpha1.PhaseStable
 	failed    = releasev1alpha1.PhaseFailed
@@ -48,7 +49,9 @@ type group = releasev1alpha1.ReleaseGroup
 func TestValidGroupGetsDefaultsAndARevision(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
-	w.create(w.group("shop", "web", "orders", "pricing"))
+	plain := w.group("shop", "web", "orders", "pricing")
+	plain.Spec.Rollout = releasev1alpha1.RolloutSettings{}
+	w.create(plain)
 	g := w.waitPhase("shop", preparing)
 	if len(g.Status.Revision) != 10 || g.Status.Revision != g.Status.CandidateRevision {
 		t.Errorf("revision %q, candidate %q", g.Status.Revision, g.Status.CandidateRevision)
@@ -273,7 +276,9 @@ func TestGroupsDoNotTouchEachOther(t *testing.T) {
 		}
 		out := map[string]types.UID{}
 		for _, s := range l.Items {
-			out[s.Name] = s.UID
+			if s.Labels[LabelRevision] == "" { // only the ones members call
+				out[s.Name] = s.UID
+			}
 		}
 		return out
 	}

@@ -32,12 +32,12 @@ import (
 
 const length = 10
 
-// Of returns the revision for a set of members. It depends only on member names and pod
-// templates, so scaling, reordering or changing a port is not a new release.
+// Of returns the revision for a group. It depends only on the entry, member names and pod
+// templates, so scaling or reordering is not a new release.
 //
 // The hash covers the JSON form of the Kubernetes types, so upgrading k8s.io/api can change it
 // if a new field is always serialized. TestOfIsPinned catches that before users see a surprise release.
-func Of(members []releasev1alpha1.Member) (string, error) {
+func Of(entry string, members []releasev1alpha1.Member) (string, error) {
 	type versioned struct {
 		Name     string                 `json:"name"`
 		Template corev1.PodTemplateSpec `json:"template"`
@@ -48,7 +48,7 @@ func Of(members []releasev1alpha1.Member) (string, error) {
 	}
 	slices.SortFunc(in, func(a, b versioned) int { return cmp.Compare(a.Name, b.Name) })
 
-	return hash(in)
+	return hash([]any{entry, in})
 }
 
 // Attempt identifies one try at releasing a revision. A failed release is retried only when this

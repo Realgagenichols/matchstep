@@ -103,6 +103,15 @@ docker-build: manifests generate ## Build the manager image for this machine's a
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(shell go env GOARCH) go build -trimpath -o bin/linux/manager ./cmd
 	$(CONTAINER_TOOL) build -t ${IMG} .
 
+.PHONY: demo-build
+demo-build: ## Build the demo service image for this machine's architecture.
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(shell go env GOARCH) go build -trimpath -o bin/linux/demo ./demo/service
+	$(CONTAINER_TOOL) build -t podmap-demo:dev -f demo/service/Dockerfile .
+
+.PHONY: test-e2e
+test-e2e: ## Run the end-to-end tests on the cluster made by hack/dev-cluster.sh.
+	KUBECONFIG=$(shell pwd)/bin/kubeconfig go test -tags e2e -count=1 -timeout 9m ./test/e2e
+
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}

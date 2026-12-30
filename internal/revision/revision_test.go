@@ -37,7 +37,7 @@ func members() []releasev1alpha1.Member {
 
 func of(t *testing.T, m []releasev1alpha1.Member) string {
 	t.Helper()
-	r, err := Of(m)
+	r, err := Of("web", m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +57,9 @@ func TestOfChangesWithAnyMember(t *testing.T) {
 	}
 	if r := of(t, members()[:2]); seen[r] != "" {
 		t.Error("removing a member did not change the revision")
+	}
+	if r, err := Of("orders", members()); err != nil || seen[r] != "" {
+		t.Errorf("changing the entry did not change the revision: %s, %v", r, err)
 	}
 }
 
@@ -87,7 +90,7 @@ func TestOfIgnoresWhatIsNotARelease(t *testing.T) {
 
 // If this fails after a dependency upgrade, every existing group would be re-released on upgrade.
 func TestOfIsPinned(t *testing.T) {
-	const want = "9035ed3473"
+	const want = "7601960124"
 	if got := of(t, members()); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}

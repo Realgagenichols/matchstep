@@ -82,6 +82,33 @@ type RolloutSettings struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a duration such as 30s or 5m"
 	// +optional
 	DrainPeriod *metav1.Duration `json:"drainPeriod,omitempty"`
+
+	// PropagationDelay is how long to let new routing rules reach every proxy before relying on them.
+	// +kubebuilder:default="5s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a duration such as 30s or 5m"
+	// +optional
+	PropagationDelay *metav1.Duration `json:"propagationDelay,omitempty"`
+
+	// UnhealthyTolerance is how long a candidate that is serving traffic may be short of pods before
+	// the group rolls back.
+	// +kubebuilder:default="10s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must be a duration such as 30s or 5m"
+	// +optional
+	UnhealthyTolerance *metav1.Duration `json:"unhealthyTolerance,omitempty"`
+}
+
+// Ingress sends traffic from Istio gateways to the entry member.
+type Ingress struct {
+	// Gateways are Istio Gateway resources, as name or namespace/name.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=set
+	Gateways []string `json:"gateways"`
+	// Hosts are the host names customers use.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=set
+	Hosts []string `json:"hosts"`
 }
 
 // ReleaseGroupSpec declares services that are released together.
@@ -93,9 +120,13 @@ type ReleaseGroupSpec struct {
 	// +listMapKey=name
 	Members []Member `json:"members"`
 
-	// Entry is the member where traffic enters the group.
+	// Entry is the member where traffic enters the group. Changing it starts a new release.
 	// +kubebuilder:validation:MaxLength=40
 	Entry string `json:"entry"`
+
+	// Ingress is needed only when customers arrive through an Istio gateway.
+	// +optional
+	Ingress *Ingress `json:"ingress,omitempty"`
 
 	// +kubebuilder:default={}
 	// +optional
@@ -103,14 +134,20 @@ type ReleaseGroupSpec struct {
 }
 
 // Phase is where the group is in its release.
-// +kubebuilder:validation:Enum=Preparing;Draining;Stable;Failed
+// +kubebuilder:validation:Enum=Preparing;Shifting;Draining;RollingBack;Removing;Stable;Failed
 type Phase string
 
 const (
-	// PhasePreparing means the candidate is starting.
+	// PhasePreparing means the candidate is starting and gets no traffic.
 	PhasePreparing Phase = "Preparing"
-	// PhaseDraining means the new revision is stable and the old one is being kept briefly.
+	// PhaseShifting means entry traffic is moving to the candidate step by step.
+	PhaseShifting Phase = "Shifting"
+	// PhaseDraining means the new revision is stable and the old one is finishing its requests.
 	PhaseDraining Phase = "Draining"
+	// PhaseRollingBack means all entry traffic is back on stable and the candidate is finishing its requests.
+	PhaseRollingBack Phase = "RollingBack"
+	// PhaseRemoving means the retiring revision's pods are shutting down.
+	PhaseRemoving Phase = "Removing"
 	// PhaseStable means exactly one revision exists and it is the wanted one.
 	PhaseStable Phase = "Stable"
 	// PhaseFailed means the wanted revision failed and is not retried until a pod template or rollout setting changes.
@@ -135,11 +172,20 @@ type ReleaseGroupStatus struct {
 	// +optional
 	Phase Phase `json:"phase,omitempty"`
 	// +optional
-	PhaseStartedAt *metav1.Time `json:"phaseStartedAt,omitempty"`
+	PhaseStartedAt *metav1.MicroTime `json:"phaseStartedAt,omitempty"`
 	// +optional
 	StableRevision string `json:"stableRevision,omitempty"`
 	// +optional
 	CandidateRevision string `json:"candidateRevision,omitempty"`
+	// RetiringRevision gets no new traffic and is about to be removed.
+	// +optional
+	RetiringRevision string `json:"retiringRevision,omitempty"`
+	// UnhealthySince is when a candidate that is serving traffic became short of pods.
+	// +optional
+	UnhealthySince *metav1.MicroTime `json:"unhealthySince,omitempty"`
+	// HealthyGeneration is the last spec generation at which the candidate was fully available.
+	// +optional
+	HealthyGeneration int64 `json:"healthyGeneration,omitempty"`
 	// +optional
 	FailedRevision string `json:"failedRevision,omitempty"`
 	// FailedAttempt identifies the templates and rollout settings that failed.

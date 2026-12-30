@@ -26,6 +26,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -155,6 +156,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if _, err := mgr.GetRESTMapper().RESTMapping(schema.GroupKind{Group: "networking.istio.io", Kind: "VirtualService"}); err != nil {
+		setupLog.Error(err, "Istio is not installed in this cluster; podmap needs it to route traffic")
+		os.Exit(1)
+	}
 	if err := (&controller.ReleaseGroupReconciler{
 		Client:   mgr.GetClient(),
 		Live:     mgr.GetAPIReader(),

@@ -39,6 +39,7 @@ import (
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
 	"github.com/Realgagenichols/podmap/internal/revision"
 	"github.com/Realgagenichols/podmap/internal/rollout"
+	"github.com/Realgagenichols/podmap/internal/routing"
 )
 
 const (
@@ -62,6 +63,9 @@ type ReleaseGroupReconciler struct {
 // +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=apps,resources=controllerrevisions,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=networking.istio.io,resources=virtualservices,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile observes the group, decides the next state, saves it, then makes the cluster match it.
@@ -93,7 +97,7 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.reportUnreadable(ctx, raw, problem) // an edit will wake us
 	}
 
-	desired, err := revision.Of(group.Spec.Members)
+	desired, err := revision.Of(group.Spec.Entry, group.Spec.Members)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -101,59 +105,50 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	deployments, err := ownedDeployments(ctx, r.Client, &group)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 
 	before := stateOf(group.Status)
-	ready := allAvailable(&group, before.Candidate, deployments)
-	if ready {
-		// The cache can still list Deployments that are already deleted. Promotion is what removes
-		// the old revision, so check the real objects first.
-		live, err := ownedDeployments(ctx, r.Live, &group)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		ready = allAvailable(&group, before.Candidate, live)
-	}
-	if ready {
-		// Available pods are no use if a member's Service belongs to someone else.
-		if ready, err = r.servicesInPlace(ctx, &group); err != nil {
-			return ctrl.Result{}, err
-		}
+	saw, err := r.observe(ctx, &group, desired)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	after, wait := rollout.Next(before, rollout.Observed{
 		Desired:        desired,
 		Attempt:        attempt,
+		Generation:     group.Generation,
 		Blocked:        group.Status.Blocked,
-		CandidateReady: ready,
-		ReadyDeadline:  durationOf(group.Spec.Rollout.ReadyDeadline),
-		DrainPeriod:    durationOf(group.Spec.Rollout.DrainPeriod),
+		CandidateReady: saw.candidateReady,
+		RoutesCurrent:  saw.routesCurrent,
+		RetiringGone:   saw.retiringGone,
+
+		Steps:              stepsOf(group.Spec.Rollout.Steps),
+		ReadyDeadline:      durationOf(group.Spec.Rollout.ReadyDeadline),
+		DrainPeriod:        durationOf(group.Spec.Rollout.DrainPeriod),
+		PropagationDelay:   durationOf(group.Spec.Rollout.PropagationDelay),
+		UnhealthyTolerance: durationOf(group.Spec.Rollout.UnhealthyTolerance),
 	}, time.Now())
 
 	status := group.Status.DeepCopy()
 	status.ObservedGeneration = group.Generation
 	status.Revision = desired
-	status.Members = memberStatuses(deployments)
+	status.Members = memberStatuses(saw.deployments)
 	record(status, after)
 	if err := r.saveStatus(ctx, &group, status); err != nil {
 		return ctrl.Result{}, err
 	}
-	if after != before {
+	if after.Phase != before.Phase || after.Weight != before.Weight || after.Candidate != before.Candidate {
 		r.announce(ctx, &group, before, after)
 	}
 
-	blocked := ""
-	if err := r.apply(ctx, &group, deployments, desired); err != nil {
+	blocked := saw.problem
+	if err := r.apply(ctx, &group, saw.deployments, desired); err != nil {
 		var b *blockedError
 		if !errors.As(err, &b) {
 			return ctrl.Result{}, err
 		}
 		blocked = b.Error()
-		if wait == 0 || wait > r.BlockedRetry {
-			wait = r.BlockedRetry
-		}
+	}
+	if blocked != "" && (wait == 0 || wait > r.BlockedRetry) {
+		wait = r.BlockedRetry
 	}
 	if blocked != group.Status.Blocked {
 		status = group.Status.DeepCopy()
@@ -231,7 +226,7 @@ func (r *ReleaseGroupReconciler) announce(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, before, after rollout.State,
 ) {
 	logf.FromContext(ctx).Info("Phase changed", "from", before.Phase, "to", after.Phase, "reason", after.Reason,
-		"stable", after.Stable, "candidate", after.Candidate, "failed", after.Failed)
+		"stable", after.Stable, "candidate", after.Candidate, "weight", after.Weight, "failed", after.Failed)
 	kind := corev1.EventTypeNormal
 	if after.Phase == releasev1alpha1.PhaseFailed {
 		kind = corev1.EventTypeWarning
@@ -241,9 +236,13 @@ func (r *ReleaseGroupReconciler) announce(
 
 func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 	state := rollout.State{Phase: s.Phase, Stable: s.StableRevision, Candidate: s.CandidateRevision,
+		Retiring: s.RetiringRevision, Weight: s.Weight, HealthyGeneration: s.HealthyGeneration,
 		Failed: s.FailedRevision, FailedAttempt: s.FailedAttempt, Reason: s.Reason, Message: s.Message}
 	if s.PhaseStartedAt != nil {
 		state.Since = s.PhaseStartedAt.Time
+	}
+	if s.UnhealthySince != nil {
+		state.UnhealthySince = s.UnhealthySince.Time
 	}
 	return state
 }
@@ -251,29 +250,25 @@ func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 func record(s *releasev1alpha1.ReleaseGroupStatus, state rollout.State) {
 	s.Phase, s.Reason, s.Message = state.Phase, state.Reason, state.Message
 	s.StableRevision, s.CandidateRevision, s.FailedRevision = state.Stable, state.Candidate, state.Failed
-	s.FailedAttempt = state.FailedAttempt
-	if !state.Since.IsZero() {
-		since := metav1.NewTime(state.Since).Rfc3339Copy()
-		s.PhaseStartedAt = &since
-	}
+	s.FailedAttempt, s.RetiringRevision = state.FailedAttempt, state.Retiring
+	s.Weight, s.HealthyGeneration = state.Weight, state.HealthyGeneration
+	s.PhaseStartedAt, s.UnhealthySince = microTime(state.Since), microTime(state.UnhealthySince)
 }
 
-// allAvailable reports whether every member in the spec has its full replica count available in revision rev.
-func allAvailable(group *releasev1alpha1.ReleaseGroup, rev string, deployments []appsv1.Deployment) bool {
-	if rev == "" {
-		return false
+func microTime(t time.Time) *metav1.MicroTime {
+	if t.IsZero() {
+		return nil
 	}
-	byName := map[string]*appsv1.Deployment{}
-	for i := range deployments {
-		byName[deployments[i].Name] = &deployments[i]
+	m := metav1.NewMicroTime(t.Truncate(time.Microsecond)) // what the API server keeps
+	return &m
+}
+
+func stepsOf(in []releasev1alpha1.Step) []rollout.Step {
+	out := make([]rollout.Step, 0, len(in))
+	for _, s := range in {
+		out = append(out, rollout.Step{Weight: s.Weight, Pause: durationOf(s.Pause)})
 	}
-	for _, m := range group.Spec.Members {
-		d, ok := byName[deploymentName(group, m.Name, rev)]
-		if !ok || !d.DeletionTimestamp.IsZero() || d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas < replicas(m) {
-			return false
-		}
-	}
-	return true
+	return out
 }
 
 func memberStatuses(deployments []appsv1.Deployment) []releasev1alpha1.MemberStatus {
@@ -282,7 +277,7 @@ func memberStatuses(deployments []appsv1.Deployment) []releasev1alpha1.MemberSta
 		if !d.DeletionTimestamp.IsZero() {
 			continue
 		}
-		out = append(out, releasev1alpha1.MemberStatus{Name: d.Labels[LabelMember], Revision: d.Labels[LabelRevision],
+		out = append(out, releasev1alpha1.MemberStatus{Name: d.Labels[routing.LabelMember], Revision: d.Labels[routing.LabelRevision],
 			Desired: *d.Spec.Replicas, Available: d.Status.AvailableReplicas})
 	}
 	slices.SortFunc(out, func(a, b releasev1alpha1.MemberStatus) int {
@@ -308,6 +303,7 @@ func (r *ReleaseGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(newRawGroup()).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Owns(newVirtualService()).
 		Named("releasegroup").
 		Complete(r)
 }

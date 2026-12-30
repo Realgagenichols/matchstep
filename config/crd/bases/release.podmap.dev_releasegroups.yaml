@@ -53,6 +53,26 @@ spec:
               entry:
                 maxLength: 40
                 type: string
+              ingress:
+                properties:
+                  gateways:
+                    items:
+                      type: string
+                    maxItems: 16
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  hosts:
+                    items:
+                      type: string
+                    maxItems: 16
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - gateways
+                - hosts
+                type: object
               members:
                 items:
                   properties:
@@ -4036,6 +4056,12 @@ spec:
                     x-kubernetes-validations:
                     - message: must be a duration such as 30s or 5m
                       rule: duration(self) >= duration('0s')
+                  propagationDelay:
+                    default: 5s
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a duration such as 30s or 5m
+                      rule: duration(self) >= duration('0s')
                   readyDeadline:
                     default: 5m
                     type: string
@@ -4074,6 +4100,12 @@ spec:
                         b.weight == a.weight))
                     - message: the last step must have weight 100
                       rule: self[size(self) - 1].weight == 100
+                  unhealthyTolerance:
+                    default: 10s
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a duration such as 30s or 5m
+                      rule: duration(self) >= duration('0s')
                 type: object
             required:
             - entry
@@ -4093,6 +4125,9 @@ spec:
                 type: string
               failedRevision:
                 type: string
+              healthyGeneration:
+                format: int64
+                type: integer
               members:
                 items:
                   properties:
@@ -4122,7 +4157,10 @@ spec:
               phase:
                 enum:
                 - Preparing
+                - Shifting
                 - Draining
+                - RollingBack
+                - Removing
                 - Stable
                 - Failed
                 type: string
@@ -4131,9 +4169,14 @@ spec:
                 type: string
               reason:
                 type: string
+              retiringRevision:
+                type: string
               revision:
                 type: string
               stableRevision:
+                type: string
+              unhealthySince:
+                format: date-time
                 type: string
               weight:
                 format: int32

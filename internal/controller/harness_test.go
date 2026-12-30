@@ -28,8 +28,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -42,17 +44,25 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	"github.com/Realgagenichols/podmap/internal/routing"
+)
+
+const (
+	LabelGroup    = routing.LabelGroup
+	LabelMember   = routing.LabelMember
+	LabelRevision = routing.LabelRevision
 )
 
 var restConfig *rest.Config
 
-// TestMain runs a real API server and etcd. There is no kubelet and no garbage collector,
-// so tests set Deployment availability themselves.
+// TestMain runs a real API server and etcd with Istio's resource types. There is no kubelet and no
+// garbage collector, so tests say when pods become available and world removes pods that lost their Deployment.
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
 
 func run(m *testing.M) int {
+	ctrl.SetLogger(logr.Discard()) // each world captures its own controller's logs
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		out, err := exec.Command("make", "-s", "-C", "../..", "envtest-path").Output()
 		if err != nil {
@@ -68,7 +78,7 @@ func run(m *testing.M) int {
 		return 1
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases"), istioCRDs()},
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()
@@ -83,12 +93,22 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
+func istioCRDs() string {
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "istio.io/api").Output()
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Join(strings.TrimSpace(string(dir)), "kubernetes", "customresourcedefinitions.gen.yaml")
+}
+
 // world is one test's namespace, uncached client and captured controller logs.
 type world struct {
 	client.Client
 	t    *testing.T
 	ns   string
 	logs *syncBuffer
+	// noProxy makes new pods lack the Istio proxy.
+	noProxy bool
 }
 
 func newWorld(t *testing.T) *world {
@@ -102,7 +122,45 @@ func newWorld(t *testing.T) *world {
 	if err := c.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
 	}
-	return &world{Client: c, t: t, ns: ns.Name, logs: &syncBuffer{}}
+	w := &world{Client: c, t: t, ns: ns.Name, logs: &syncBuffer{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.removeOrphanedPods(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return w
+}
+
+// removeOrphanedPods plays the garbage collector and kubelet for pods whose Deployment is gone.
+func (w *world) removeOrphanedPods(ctx context.Context) {
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		var pods corev1.PodList
+		if w.List(ctx, &pods, client.InNamespace(w.ns)) != nil {
+			continue
+		}
+		for _, p := range pods.Items {
+			var d appsv1.Deployment
+			err := w.Get(ctx, client.ObjectKey{Namespace: w.ns, Name: p.Annotations["deployment"]}, &d)
+			if apierrors.IsNotFound(err) {
+				_ = w.Delete(ctx, &p, client.GracePeriodSeconds(0))
+			}
+		}
+	}
+}
+
+// addPod creates the pod a Deployment would have made.
+func (w *world) addPod(d *appsv1.Deployment) {
+	w.t.Helper()
+	p := &corev1.Pod{ObjectMeta: *d.Spec.Template.ObjectMeta.DeepCopy(), Spec: *d.Spec.Template.Spec.DeepCopy()}
+	p.Name, p.Namespace, p.Annotations = d.Name, w.ns, map[string]string{"deployment": d.Name}
+	if !w.noProxy {
+		p.Spec.InitContainers = append(p.Spec.InitContainers, corev1.Container{Name: istioProxy, Image: "proxy"})
+	}
+	if err := w.Create(w.t.Context(), p); err != nil && !apierrors.IsAlreadyExists(err) {
+		w.t.Fatal(err)
+	}
 }
 
 // startController runs a controller for this namespace only and returns a function that stops it.
@@ -155,6 +213,9 @@ func (w *world) group(name string, members ...string) *releasev1alpha1.ReleaseGr
 	g.Spec.Entry = members[0]
 	g.Spec.Rollout.ReadyDeadline = &metav1.Duration{Duration: time.Minute}
 	g.Spec.Rollout.DrainPeriod = &metav1.Duration{Duration: 2 * time.Second}
+	g.Spec.Rollout.PropagationDelay = &metav1.Duration{Duration: 200 * time.Millisecond}
+	g.Spec.Rollout.UnhealthyTolerance = &metav1.Duration{Duration: time.Second}
+	g.Spec.Rollout.Steps = []releasev1alpha1.Step{{Weight: 100}}
 	return g
 }
 
@@ -214,6 +275,7 @@ func (w *world) makeAvailable(group, rev string, members ...string) {
 		if d.Labels[LabelRevision] != rev || !wanted {
 			continue
 		}
+		w.addPod(&d)
 		n := *d.Spec.Replicas
 		d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
 		if err := w.Status().Update(w.t.Context(), &d); err != nil {

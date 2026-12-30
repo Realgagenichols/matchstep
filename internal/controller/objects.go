@@ -31,19 +31,18 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	"github.com/Realgagenichols/podmap/internal/routing"
 )
 
-// Labels on everything podmap creates. Routing matches on LabelRevision.
 const (
-	LabelGroup    = "podmap.dev/group"
-	LabelMember   = "podmap.dev/member"
-	LabelRevision = "podmap.dev/revision"
+	// injectLabel asks Istio to add its proxy to a pod.
+	injectLabel = "sidecar.istio.io/inject"
+	// noRevision is a label value no pod has, for a Service that must not lead anywhere yet.
+	noRevision = "none"
 )
-
-// annotationPort records on each Deployment which port its pods were released with.
-const annotationPort = "podmap.dev/port"
 
 // blockedError is a problem retrying alone cannot fix. Its text is safe to log and show in status.
 type blockedError struct{ msg string }
@@ -51,34 +50,51 @@ type blockedError struct{ msg string }
 func (e *blockedError) Error() string { return e.msg }
 
 // apply makes the cluster match group.Status, which has already been saved.
+//
+// The order matters. Services come first, so no rule names one that does not exist. Rules come before
+// pods, so a new pod's very first call is already routed to its own revision.
 func (r *ReleaseGroupReconciler) apply(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Deployment, desired string,
 ) error {
 	status := group.Status
-	// A blocked release must not stop podmap from looking after what is already running,
-	// so remember the block, carry on, and report it at the end.
-	var blocked *blockedError
-	for _, m := range group.Spec.Members {
-		if err := r.ensureService(ctx, group, m, deployments); err != nil && !errors.As(err, &blocked) {
+	if desired == status.StableRevision || desired == status.CandidateRevision {
+		if err := r.saveSnapshot(ctx, group, desired); err != nil {
 			return err
 		}
 	}
-	// Pod templates come from the spec, so only the desired revision can be created.
-	// Any other live revision already has its Deployments.
-	if blocked == nil && (desired == status.StableRevision || desired == status.CandidateRevision) {
-		for _, m := range group.Spec.Members {
-			if err := r.ensureDeployment(ctx, group, m, desired, deployments); err != nil && !errors.As(err, &blocked) {
+	revisions, err := r.loadLive(ctx, group, desired)
+	if err != nil {
+		return err
+	}
+
+	// A blocked release must not stop podmap from looking after what is already running,
+	// so remember the block, carry on, and report it at the end.
+	var blocked *blockedError
+	keepGoing := func(err error) bool { return err == nil || errors.As(err, &blocked) }
+
+	if err := r.ensureServices(ctx, group, revisions); !keepGoing(err) {
+		return err
+	}
+	if err := r.applyRoutes(ctx, group, revisions); !keepGoing(err) {
+		return err
+	}
+	newWorkBlocked := blocked != nil
+	for rev, s := range revisions {
+		if (status.Phase == releasev1alpha1.PhaseRemoving && rev == status.RetiringRevision) ||
+			(rev == status.CandidateRevision && newWorkBlocked) {
+			continue
+		}
+		for _, m := range s.Members {
+			if err := r.ensureDeployment(ctx, group, m, rev, deployments); !keepGoing(err) {
 				return err
 			}
 		}
 	}
-	if err := r.scale(ctx, group, deployments); err != nil && !errors.As(err, &blocked) {
+	if err := r.scale(ctx, group, deployments); !keepGoing(err) {
 		return err
 	}
-	if status.Phase != releasev1alpha1.PhaseDraining {
-		if err := r.cleanUp(ctx, group, deployments); err != nil {
-			return err
-		}
+	if err := r.cleanUp(ctx, group, revisions, deployments); err != nil {
+		return err
 	}
 	if blocked != nil {
 		return blocked
@@ -90,7 +106,7 @@ func ownedDeployments(
 	ctx context.Context, from client.Reader, group *releasev1alpha1.ReleaseGroup,
 ) ([]appsv1.Deployment, error) {
 	var list appsv1.DeploymentList
-	if err := from.List(ctx, &list, client.InNamespace(group.Namespace), client.MatchingLabels{LabelGroup: group.Name}); err != nil {
+	if err := from.List(ctx, &list, client.InNamespace(group.Namespace), client.MatchingLabels{routing.LabelGroup: group.Name}); err != nil {
 		return nil, err
 	}
 	var owned []appsv1.Deployment
@@ -102,73 +118,79 @@ func ownedDeployments(
 	return owned, nil
 }
 
+// ensureServices keeps one Service per member per live revision, plus the main one members call.
+//
+// The main Service selects only stable pods. Callers in the mesh are routed by rules and ignore that,
+// but callers outside the mesh rely on it to never reach a candidate.
+func (r *ReleaseGroupReconciler) ensureServices(
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, revisions live,
+) error {
+	var blocked *blockedError
+	ports := (&snapshot{Members: group.Spec.Members}).ports()
+	for rev, s := range revisions {
+		for member, port := range s.ports() {
+			if wanted, ok := ports[member]; ok && wanted != port {
+				// Admission refuses a direct port edit, but not removing a member and adding it back.
+				blocked = &blockedError{fmt.Sprintf(
+					"member %s still has pods running on port %d; its port cannot change while they are in use", member, port)}
+			}
+			ports[member] = port // running pods win over the spec
+			if err := r.ensureService(ctx, group, routing.ServiceName(member, rev), member, rev, port); err != nil && !errors.As(err, &blocked) {
+				return err
+			}
+		}
+	}
+	selected := group.Status.StableRevision
+	if selected == "" {
+		selected = noRevision
+	}
+	for member, port := range ports {
+		if err := r.ensureService(ctx, group, member, member, selected, port); err != nil && !errors.As(err, &blocked) {
+			return err
+		}
+	}
+	if blocked != nil {
+		return blocked
+	}
+	return nil
+}
+
 func (r *ReleaseGroupReconciler) ensureService(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, m releasev1alpha1.Member, deployments []appsv1.Deployment,
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, name, member, selected string, port int32,
 ) error {
 	want := corev1.ServiceSpec{
-		Selector: map[string]string{LabelGroup: group.Name, LabelMember: m.Name},
+		Selector: map[string]string{routing.LabelGroup: group.Name, routing.LabelMember: member, routing.LabelRevision: selected},
 		// The port name tells Istio this is HTTP.
-		Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: m.Port, TargetPort: intstr.FromInt32(m.Port)}},
+		Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: port, TargetPort: intstr.FromInt32(port)}},
+	}
+	labels := map[string]string{routing.LabelGroup: group.Name, routing.LabelMember: member}
+	if name != member {
+		labels[routing.LabelRevision] = selected
 	}
 	var svc corev1.Service
-	err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: m.Name}, &svc)
+	err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, &svc)
 	if apierrors.IsNotFound(err) {
-		svc = corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: m.Name, Namespace: group.Namespace, Labels: want.Selector},
+		return r.create(ctx, group, &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels},
 			Spec:       want,
-		}
-		return r.create(ctx, group, &svc)
+		})
 	}
 	if err != nil {
 		return err
 	}
 	if !metav1.IsControlledBy(&svc, group) {
-		return notOurs("Service", m.Name)
-	}
-	if port := portInUse(m, deployments); port != "" {
-		// Admission refuses a direct port edit, but not removing a member and adding it back.
-		return &blockedError{fmt.Sprintf(
-			"member %s still has pods running on port %s; its port cannot change while they are in use", m.Name, port)}
+		return notOurs("Service", name)
 	}
 	if equality.Semantic.DeepEqual(svc.Spec.Selector, want.Selector) && equality.Semantic.DeepEqual(svc.Spec.Ports, want.Ports) {
 		return nil
 	}
 	patch := client.MergeFrom(svc.DeepCopy())
 	svc.Spec.Selector, svc.Spec.Ports = want.Selector, want.Ports
-	return safe(r.Patch(ctx, &svc, patch), "Service", m.Name)
-}
-
-// portInUse returns the port of an existing Deployment of the member that differs from the spec, if any.
-// Old revisions are cleaned up even while a group is blocked, so this clears by itself once they are gone.
-func portInUse(m releasev1alpha1.Member, deployments []appsv1.Deployment) string {
-	for _, d := range deployments {
-		if port := d.Annotations[annotationPort]; d.Labels[LabelMember] == m.Name && port != fmt.Sprint(m.Port) {
-			return port
-		}
-	}
-	return ""
+	return safe(r.Patch(ctx, &svc, patch), "Service", name)
 }
 
 func servesPort(svc *corev1.Service, port int32) bool {
 	return len(svc.Spec.Ports) == 1 && svc.Spec.Ports[0].Port == port
-}
-
-// servicesInPlace reports whether every member's Service exists, is ours and serves the right port.
-func (r *ReleaseGroupReconciler) servicesInPlace(ctx context.Context, group *releasev1alpha1.ReleaseGroup) (bool, error) {
-	for _, m := range group.Spec.Members {
-		var svc corev1.Service
-		err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: m.Name}, &svc)
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if !metav1.IsControlledBy(&svc, group) || !servesPort(&svc, m.Port) {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 func (r *ReleaseGroupReconciler) ensureDeployment(
@@ -180,17 +202,25 @@ func (r *ReleaseGroupReconciler) ensureDeployment(
 			return nil // revisions are immutable; scale handles replicas
 		}
 	}
-	labels := map[string]string{LabelGroup: group.Name, LabelMember: m.Name, LabelRevision: rev}
+	labels := revisionLabels(group, rev)
+	labels[routing.LabelMember] = m.Name
 	template := *m.Template.DeepCopy()
 	if template.Labels == nil {
 		template.Labels = map[string]string{}
 	}
+	if _, set := template.Labels[injectLabel]; !set {
+		template.Labels[injectLabel] = "true"
+	}
 	maps.Copy(template.Labels, labels)
 	n := replicas(m)
+	for _, current := range group.Spec.Members {
+		if current.Name == m.Name {
+			n = replicas(current)
+		}
+	}
 	return r.create(ctx, group, &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels,
-			Annotations: map[string]string{annotationPort: fmt.Sprint(m.Port)}},
-		Spec: appsv1.DeploymentSpec{Replicas: &n, Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels},
+		Spec:       appsv1.DeploymentSpec{Replicas: &n, Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
 	})
 }
 
@@ -205,7 +235,7 @@ func (r *ReleaseGroupReconciler) scale(
 	}
 	for i := range deployments {
 		d := deployments[i].DeepCopy()
-		n, ok := want[d.Labels[LabelMember]]
+		n, ok := want[d.Labels[routing.LabelMember]]
 		if !ok || *d.Spec.Replicas == n || !d.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -221,35 +251,54 @@ func (r *ReleaseGroupReconciler) scale(
 	return nil
 }
 
-// cleanUp deletes revisions that are neither stable nor candidate, and Services no live member needs.
+// cleanUp deletes everything that belongs to a revision no longer in use. A retiring revision keeps its
+// Services until its pods are gone, so its last requests can still finish.
 func (r *ReleaseGroupReconciler) cleanUp(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Deployment,
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, revisions live, deployments []appsv1.Deployment,
 ) error {
-	needed := map[string]bool{}
-	for _, m := range group.Spec.Members {
-		needed[m.Name] = true
+	members := (&snapshot{Members: group.Spec.Members}).ports()
+	for _, s := range revisions {
+		maps.Copy(members, s.ports())
 	}
 	for i := range deployments {
-		d := &deployments[i]
-		rev := d.Labels[LabelRevision]
-		if rev == group.Status.StableRevision || rev == group.Status.CandidateRevision {
-			needed[d.Labels[LabelMember]] = true
+		rev := deployments[i].Labels[routing.LabelRevision]
+		_, used := revisions[rev]
+		if used && (group.Status.Phase != releasev1alpha1.PhaseRemoving || rev != group.Status.RetiringRevision) {
 			continue
 		}
-		if err := r.remove(ctx, d); err != nil {
+		if err := r.remove(ctx, &deployments[i]); err != nil {
 			return err
 		}
 	}
+	mine := []client.ListOption{client.InNamespace(group.Namespace), client.MatchingLabels{routing.LabelGroup: group.Name}}
 	var services corev1.ServiceList
-	if err := r.List(ctx, &services, client.InNamespace(group.Namespace), client.MatchingLabels{LabelGroup: group.Name}); err != nil {
+	if err := r.List(ctx, &services, mine...); err != nil {
 		return err
 	}
 	for i := range services.Items {
 		s := &services.Items[i]
-		if metav1.IsControlledBy(s, group) && !needed[s.Labels[LabelMember]] {
-			if err := r.remove(ctx, s); err != nil {
-				return err
-			}
+		_, used := members[s.Labels[routing.LabelMember]]
+		if rev, ok := s.Labels[routing.LabelRevision]; ok {
+			_, used = revisions[rev]
+		}
+		if used || !metav1.IsControlledBy(s, group) {
+			continue
+		}
+		if err := r.remove(ctx, s); err != nil {
+			return err
+		}
+	}
+	var snapshots appsv1.ControllerRevisionList
+	if err := r.List(ctx, &snapshots, mine...); err != nil {
+		return err
+	}
+	for i := range snapshots.Items {
+		s := &snapshots.Items[i]
+		if _, used := revisions[s.Labels[routing.LabelRevision]]; used || !metav1.IsControlledBy(s, group) {
+			continue
+		}
+		if err := r.remove(ctx, s); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -268,17 +317,20 @@ func (r *ReleaseGroupReconciler) create(ctx context.Context, group *releasev1alp
 	if err := ctrl.SetControllerReference(group, obj, r.Scheme); err != nil {
 		return err
 	}
-	kind := strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1.")
-	err := r.Create(ctx, obj)
+	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+	if err != nil {
+		return err
+	}
+	err = r.Create(ctx, obj)
 	if !apierrors.IsAlreadyExists(err) {
-		return safe(err, kind, obj.GetName())
+		return safe(err, gvk.Kind, obj.GetName())
 	}
 	// Either our cache is behind, or someone else has the name.
 	if err := r.Live.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(obj, group) {
-		return notOurs(kind, obj.GetName())
+		return notOurs(gvk.Kind, obj.GetName())
 	}
 	return nil
 }
@@ -320,4 +372,8 @@ func replicas(m releasev1alpha1.Member) int32 {
 		return 1
 	}
 	return *m.Replicas
+}
+
+func revisionLabels(group *releasev1alpha1.ReleaseGroup, rev string) map[string]string {
+	return map[string]string{routing.LabelGroup: group.Name, routing.LabelRevision: rev}
 }

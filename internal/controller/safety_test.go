@@ -63,7 +63,7 @@ func TestBadDurationsAreRejected(t *testing.T) {
 		obj.SetGroupVersionKind(releasev1alpha1.GroupVersion.WithKind("ReleaseGroup"))
 		return w.Create(t.Context(), obj)
 	}
-	for _, field := range []string{"readyDeadline", "drainPeriod", "pause"} {
+	for _, field := range []string{"readyDeadline", "drainPeriod", "propagationDelay", "unhealthyTolerance", "pause"} {
 		for _, bad := range []string{"1d", "soon", "", "-5m"} {
 			if err := apply(field, bad); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), field) {
 				t.Errorf("%s=%q: want Invalid naming the field, got %v", field, bad, err)
@@ -104,12 +104,13 @@ func TestServicesSelectOneMember(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
 	w.install(w.group("shop", "web", "orders"))
+	rev := w.get("shop").Status.StableRevision
 	for _, name := range []string{"web", "orders"} {
 		var s corev1.Service
 		if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: name}, &s); err != nil {
 			t.Fatal(err)
 		}
-		if want := map[string]string{LabelGroup: "shop", LabelMember: name}; !reflect.DeepEqual(s.Spec.Selector, want) {
+		if want := map[string]string{LabelGroup: "shop", LabelMember: name, LabelRevision: rev}; !reflect.DeepEqual(s.Spec.Selector, want) {
 			t.Errorf("%s selects %v, want %v", name, s.Spec.Selector, want)
 		}
 		if p := s.Spec.Ports; len(p) != 1 || p[0].Name != "http" || p[0].Port != 8080 || p[0].TargetPort != intstr.FromInt32(8080) {
@@ -468,7 +469,7 @@ func TestRefusedScalingDoesNotStopPromotion(t *testing.T) {
 		ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
 	) error {
 		if obj.GetName() == "shop-orders-"+old { // the first in the list
-			return apierrors.NewForbidden(schema.GroupResource{Resource: "deployments"}, obj.GetName(), errors.New("policy"))
+			return forbidden(obj)
 		}
 		return c.Patch(ctx, obj, patch, opts...)
 	}})
@@ -489,7 +490,7 @@ func TestRefusedScalingDoesNotStopPromotion(t *testing.T) {
 	}
 	w.makeAvailable("shop", s.CandidateRevision)
 	w.reconcile(refusing)
-	if s := w.get("shop").Status; s.Phase != draining {
+	if s := w.get("shop").Status; s.Phase != shifting {
 		t.Errorf("a healthy candidate was held back: %+v", s)
 	}
 }
@@ -573,4 +574,8 @@ func TestSlowQuantitiesAreRejected(t *testing.T) {
 			t.Errorf("%s: %v", good, err)
 		}
 	}
+}
+
+func forbidden(obj client.Object) error {
+	return apierrors.NewForbidden(schema.GroupResource{Resource: "objects"}, obj.GetName(), errors.New("policy"))
 }
