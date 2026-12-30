@@ -156,7 +156,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	if _, err := mgr.GetRESTMapper().RESTMapping(schema.GroupKind{Group: "networking.istio.io", Kind: "VirtualService"}); err != nil {
+	virtualService := schema.GroupKind{Group: "networking.istio.io", Kind: "VirtualService"}
+	if _, err := mgr.GetRESTMapper().RESTMapping(virtualService); err != nil {
 		setupLog.Error(err, "Istio is not installed in this cluster; podmap needs it to route traffic")
 		os.Exit(1)
 	}
