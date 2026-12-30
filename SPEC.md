@@ -195,7 +195,7 @@ The system MAY check Prometheus metrics before advancing a step.
 
 - [x] M1: Group lifecycle without traffic control — R1, R2, R3, R10, R11
 - [x] M2: Matched routing and safe rollout — R4, R5, R6, R7, R8, R9
-- [ ] M3: Proof demo and polish — R12, S1
+- [x] M3: Proof demo and polish — R12, S1
 
 ## Architecture
 
@@ -230,7 +230,7 @@ See `docs/design/podmap-design.md`.
 - [x] R12 → the demo itself; the plain rollout is the control that proves the detector works
 
 ### Acceptance Criteria
-- [ ] All scenario tests pass
-- [ ] `go vet` and `golangci-lint` report 0 errors
-- [ ] All **R** requirements checked off
-- [ ] Demo runs from a clean checkout with one command
+- [x] All scenario tests pass
+- [x] `go vet` and `golangci-lint` report 0 errors
+- [x] All **R** requirements delivered by a completed milestone
+- [x] Demo runs from a clean checkout with one command

@@ -14,13 +14,13 @@ This needs Docker, Go, `kind` and `kubectl`, and takes a few minutes the first t
 
 ```
                           Requests   Broken by version mismatch   Failed otherwise   Time
-   Plain rolling update       2338                          228                  0    13s
-                 podmap       3894                            0                  0    30s
+   Plain rolling update       2244                          226                  0    13s
+                 podmap       3886                            0                  0    29s
 ```
 
 Both sides have the same mesh, readiness probes and graceful shutdown. The command fails unless the plain update breaks requests and podmap breaks none. podmap is slower because it starts the whole new set first and then moves customers in steps.
 
-The end-to-end tests go further. Two releases served about 49,000 requests with none failed and none answered by a mix of versions, although the controller was killed halfway through one and the other was replaced midway. With one service's routing rules removed, the same load does report mixed answers.
+The end-to-end tests go further. Two releases served about 48,000 requests with none failed and none answered by a mix of versions, although the controller was killed halfway through one and the other was replaced midway. With one service's routing rules removed, the same load does report mixed answers.
 
 ## How it works
 

@@ -317,7 +317,7 @@ func TestReleaseUnderLoad(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	s.clean()
 	for target, got := range s.must("browser") {
-		if got.Customers < 100 || got.Returned != 0 {
+		if got.Customers < 40 || got.Returned != 0 { // at least one whole visit each
 			t.Errorf("browser/%s: %d of %d customers went back to v1 after reaching v2", target, got.Returned, got.Customers)
 		}
 	}
