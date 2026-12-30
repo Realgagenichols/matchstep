@@ -45,7 +45,7 @@ const (
 var start = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func observed(desired string) Observed {
-	return Observed{Desired: desired, Attempt: "now", Generation: 7, RoutesCurrent: true,
+	return Observed{Desired: desired, Attempt: "now", CandidateShrunk: true, RoutesCurrent: true,
 		Steps:         []Step{{10, pause}, {50, 2 * pause}, {100, 3 * pause}},
 		ReadyDeadline: deadline, DrainPeriod: drain, PropagationDelay: propagation, UnhealthyTolerance: tolerance}
 }
@@ -55,11 +55,11 @@ func TestNext(t *testing.T) {
 	stale := func(o *Observed) { o.RoutesCurrent = false }
 	gone := func(o *Observed) { o.RetiringGone = true }
 	blocked := func(o *Observed) { o.Blocked = "the cause" }
-	scaled := func(o *Observed) { o.Generation++ }
+	scaled := func(o *Observed) { o.CandidateShrunk = false }
 	noDrain := func(o *Observed) { o.DrainPeriod = 0 }
 
 	shift := func(weight int32) State {
-		return State{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: weight, HealthyGeneration: 7}
+		return State{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: weight}
 	}
 	sick := func(weight int32, ago time.Duration) State {
 		s := shift(weight)
@@ -76,7 +76,7 @@ func TestNext(t *testing.T) {
 		desired string
 		with    []func(*Observed)
 		after   time.Duration
-		want    State // Since, Message and HealthyGeneration are checked separately
+		want    State // Since and Message are checked separately
 		wait    time.Duration
 	}{
 		// Preparing
@@ -120,9 +120,8 @@ func TestNext(t *testing.T) {
 		{"recovery stops the timer", sick(50, tolerance), "B", []func(*Observed){ready}, 0, shift(50), 2 * pause},
 		{"past tolerance", sick(50, tolerance), "B", []func(*Observed){blocked}, 0,
 			State{Phase: rollingBack, Stable: "A", Retiring: "B", Failed: "B", FailedAttempt: "now", Reason: ReasonUnhealthy}, podsPoll},
-		{"scaling up gets time to start", sick(50, tolerance), "B", []func(*Observed){scaled}, 0, sick(50, tolerance), deadline - tolerance},
-		{"scaling up does not get forever", sick(50, deadline), "B", []func(*Observed){scaled}, 0,
-			State{Phase: rollingBack, Stable: "A", Retiring: "B", Failed: "B", FailedAttempt: "now", Reason: ReasonUnhealthy}, podsPoll},
+		{"scaling up holds the step without failing", shift(50), "B", []func(*Observed){scaled}, time.Hour, shift(50), 0},
+		{"scaling up stops the unhealthy timer", sick(50, tolerance), "B", []func(*Observed){scaled}, 0, shift(50), 0},
 		{"superseded mid-shift", shift(50), "C", []func(*Observed){ready}, 0,
 			State{Phase: rollingBack, Stable: "A", Retiring: "B", Reason: ReasonSuperseded}, podsPoll},
 		{"reverted mid-shift", shift(50), "A", []func(*Observed){ready}, 0,
@@ -180,7 +179,7 @@ func TestNext(t *testing.T) {
 			if got.Failed != "" && tt.in.Failed == "" && !strings.Contains(got.Message, o.Blocked) {
 				t.Errorf("message %q hides the cause", got.Message)
 			}
-			tt.want.Since, tt.want.Message, tt.want.HealthyGeneration = got.Since, got.Message, got.HealthyGeneration
+			tt.want.Since, tt.want.Message = got.Since, got.Message
 			if got != tt.want {
 				t.Errorf("got  %+v\nwant %+v", got, tt.want)
 			}
@@ -191,8 +190,8 @@ func TestNext(t *testing.T) {
 // Time spent with the wrong routing rules in place does not count towards any hold.
 func TestHoldsRestartWhileRoutesAreStale(t *testing.T) {
 	for _, s := range []State{
-		{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 0, HealthyGeneration: 7},
-		{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 10, HealthyGeneration: 7},
+		{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 0},
+		{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 10},
 		{Phase: draining, Stable: "B", Retiring: "A"},
 		{Phase: rollingBack, Stable: "A", Retiring: "B"},
 	} {
@@ -211,6 +210,19 @@ func TestHoldsRestartWhileRoutesAreStale(t *testing.T) {
 	}
 }
 
+// The same goes when the candidate is also short of pods and both recover together.
+func TestHoldRestartsEvenWhileUnhealthy(t *testing.T) {
+	s := State{Phase: shiftingP, Stable: "A", Candidate: "B", Weight: 10, Since: start}
+	o := observed("B")
+	o.UnhealthyTolerance, o.RoutesCurrent = time.Hour, false
+	later := start.Add(pause)
+	s, _ = Next(s, o, later)
+	o.CandidateReady, o.RoutesCurrent = true, true
+	if got, _ := Next(s, o, later.Add(time.Second)); got.Weight != 10 {
+		t.Errorf("weight = %d a second after the rules appeared, want 10", got.Weight)
+	}
+}
+
 // Whatever happens in whatever order, the promises in SPEC.md hold on every transition.
 func TestPromisesHoldUnderRandomEvents(t *testing.T) {
 	reached := map[string]int{}
@@ -220,15 +232,21 @@ func TestPromisesHoldUnderRandomEvents(t *testing.T) {
 		s, now := State{}, start
 		o := observed("A")
 		var trail []string
+		var lastStale time.Time
+		broken := false // for a while, not just for one look
 		for range 400 {
 			if pick(0.03) {
 				o.Desired = string(rune('A' + rng.IntN(4)))
 			}
-			if pick(0.03) {
-				o.Generation++
+			if pick(0.05) {
+				broken = !broken
 			}
-			o.CandidateReady, o.RoutesCurrent, o.RetiringGone = pick(0.8), pick(0.9), pick(0.5)
+			o.CandidateReady, o.CandidateShrunk = !broken && pick(0.9), pick(0.7)
+			o.RoutesCurrent, o.RetiringGone = pick(0.9), pick(0.5)
 			now = now.Add(time.Duration(rng.Int64N(int64(90 * time.Second))))
+			if !o.RoutesCurrent {
+				lastStale = now
+			}
 			before := s
 			s, _ = Next(before, o, now)
 			trail = append(trail, string(s.Phase))
@@ -245,6 +263,9 @@ func TestPromisesHoldUnderRandomEvents(t *testing.T) {
 			}
 			if s.Weight > before.Weight && (!o.CandidateReady || !o.RoutesCurrent || before.Phase != shiftingP) {
 				fail("weight raised for a candidate that was not ready or not routed")
+			}
+			if s.Weight > before.Weight && before.Weight == 0 && now.Sub(lastStale) < propagation-time.Second {
+				fail("traffic sent before the rules had time to spread")
 			}
 			if s.Stable != before.Stable && before.Stable != "" && before.Weight != 100 {
 				fail("promoted before 100%")

@@ -112,13 +112,13 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 	after, wait := rollout.Next(before, rollout.Observed{
-		Desired:        desired,
-		Attempt:        attempt,
-		Generation:     group.Generation,
-		Blocked:        group.Status.Blocked,
-		CandidateReady: saw.candidateReady,
-		RoutesCurrent:  saw.routesCurrent,
-		RetiringGone:   saw.retiringGone,
+		Desired:         desired,
+		Attempt:         attempt,
+		Blocked:         group.Status.Blocked,
+		CandidateReady:  saw.candidateReady,
+		CandidateShrunk: saw.candidateShrunk,
+		RoutesCurrent:   saw.routesCurrent,
+		RetiringGone:    saw.retiringGone,
 
 		Steps:              stepsOf(group.Spec.Rollout.Steps),
 		ReadyDeadline:      durationOf(group.Spec.Rollout.ReadyDeadline),
@@ -131,6 +131,15 @@ func (r *ReleaseGroupReconciler) reconcile(ctx context.Context, req ctrl.Request
 	status.ObservedGeneration = group.Generation
 	status.Revision = desired
 	status.Members = memberStatuses(saw.deployments)
+	switch {
+	case after.Candidate == "" || after.Candidate != before.Candidate:
+		status.HealthyReplicas = nil
+	case saw.candidateReady:
+		status.HealthyReplicas = map[string]int32{}
+		for _, m := range group.Spec.Members {
+			status.HealthyReplicas[m.Name] = replicas(m)
+		}
+	}
 	record(status, after)
 	if err := r.saveStatus(ctx, &group, status); err != nil {
 		return ctrl.Result{}, err
@@ -236,7 +245,7 @@ func (r *ReleaseGroupReconciler) announce(
 
 func stateOf(s releasev1alpha1.ReleaseGroupStatus) rollout.State {
 	state := rollout.State{Phase: s.Phase, Stable: s.StableRevision, Candidate: s.CandidateRevision,
-		Retiring: s.RetiringRevision, Weight: s.Weight, HealthyGeneration: s.HealthyGeneration,
+		Retiring: s.RetiringRevision, Weight: s.Weight,
 		Failed: s.FailedRevision, FailedAttempt: s.FailedAttempt, Reason: s.Reason, Message: s.Message}
 	if s.PhaseStartedAt != nil {
 		state.Since = s.PhaseStartedAt.Time
@@ -251,7 +260,7 @@ func record(s *releasev1alpha1.ReleaseGroupStatus, state rollout.State) {
 	s.Phase, s.Reason, s.Message = state.Phase, state.Reason, state.Message
 	s.StableRevision, s.CandidateRevision, s.FailedRevision = state.Stable, state.Candidate, state.Failed
 	s.FailedAttempt, s.RetiringRevision = state.FailedAttempt, state.Retiring
-	s.Weight, s.HealthyGeneration = state.Weight, state.HealthyGeneration
+	s.Weight = state.Weight
 	s.PhaseStartedAt, s.UnhealthySince = microTime(state.Since), microTime(state.UnhealthySince)
 }
 
@@ -303,6 +312,7 @@ func (r *ReleaseGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(newRawGroup()).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Owns(&appsv1.ControllerRevision{}).
 		Owns(newVirtualService()).
 		Named("releasegroup").
 		Complete(r)

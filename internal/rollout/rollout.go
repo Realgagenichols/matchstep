@@ -51,9 +51,7 @@ type State struct {
 	// Weight is the percentage of entry traffic on Candidate. It is zero outside Shifting.
 	Weight         int32
 	UnhealthySince time.Time
-	// HealthyGeneration is the last spec generation at which the candidate was fully available.
-	HealthyGeneration int64
-	Failed            string
+	Failed         string
 	// FailedAttempt is the Observed.Attempt that failed.
 	FailedAttempt string
 	Reason        string
@@ -71,13 +69,15 @@ type Observed struct {
 	// Desired is the revision computed from the spec.
 	Desired string
 	// Attempt changes when a failed revision may be tried again.
-	Attempt    string
-	Generation int64
+	Attempt string
 	// Blocked says what the controller could not do on its last pass. It only explains a failure.
 	Blocked string
 	// CandidateReady is true when every member of State.Candidate is fully available and reachable.
 	CandidateReady bool
-	// RoutesCurrent is true when the routing rules in the cluster are the ones State calls for.
+	// CandidateShrunk is true when a member of State.Candidate has fewer pods than when it was last ready.
+	// Not ready without having shrunk means it was scaled up and the new pods are still starting.
+	CandidateShrunk bool
+	// RoutesCurrent is true when everything that steers traffic in the cluster is what State calls for.
 	RoutesCurrent bool
 	// RetiringGone is true when no pod of State.Retiring is left.
 	RetiringGone bool
@@ -132,7 +132,6 @@ func preparing(s State, o Observed, now time.Time) (State, time.Duration) {
 			s.Stable, s.Candidate = s.Candidate, ""
 			return s.to(releasev1alpha1.PhaseStable, now, ReasonComplete, "first revision is ready"), 0
 		}
-		s.HealthyGeneration, s.UnhealthySince = o.Generation, time.Time{}
 		return s.to(releasev1alpha1.PhaseShifting, now, ReasonReady,
 			fmt.Sprintf("every member of revision %s is ready", s.Candidate)), o.PropagationDelay
 	}
@@ -147,22 +146,24 @@ func shifting(s State, o Observed, now time.Time) (State, time.Duration) {
 	if o.Desired != s.Candidate {
 		return s.abandon(o, now, releasev1alpha1.PhaseRollingBack)
 	}
-	if !o.CandidateReady {
+	s = s.restartHold(o, now) // before anything returns, so a hold never counts time under the wrong rules
+	switch {
+	case o.CandidateReady:
+		s.UnhealthySince = time.Time{}
+	case !o.CandidateShrunk:
+		// Scaled up: the pods that passed before still serve, so hold here rather than roll back.
+		s.UnhealthySince = time.Time{}
+		return s, 0
+	default:
 		if s.UnhealthySince.IsZero() {
 			s.UnhealthySince = now
 		}
-		// After scaling up, new pods get the normal time to start. Losing pods gets the short tolerance.
-		limit := o.UnhealthyTolerance
-		if s.HealthyGeneration != o.Generation {
-			limit = max(limit, o.ReadyDeadline)
-		}
-		if left := s.UnhealthySince.Add(limit).Sub(now); left > 0 {
+		if left := s.UnhealthySince.Add(o.UnhealthyTolerance).Sub(now); left > 0 {
 			return s, left
 		}
 		return s.fail(o, now, releasev1alpha1.PhaseRollingBack, ReasonUnhealthy,
-			fmt.Sprintf("revision %s was short of pods for %s at weight %d", s.Candidate, limit, s.Weight))
+			fmt.Sprintf("revision %s was short of pods for %s at weight %d", s.Candidate, o.UnhealthyTolerance, s.Weight))
 	}
-	s.HealthyGeneration, s.UnhealthySince = o.Generation, time.Time{}
 
 	pause := o.PropagationDelay // at weight zero, let the rules reach every proxy first
 	if s.Weight > 0 {
@@ -210,12 +211,16 @@ func removing(s State, o Observed, now time.Time) (State, time.Duration) {
 // place, because the point of every hold is that proxies have been following those rules throughout.
 func (s State) hold(o Observed, now time.Time, d time.Duration) (State, time.Duration) {
 	if !o.RoutesCurrent {
-		if now.Sub(s.Since) >= time.Second { // not on every pass: each change is a write that wakes us again
-			s.Since = now
-		}
-		return s, max(d, time.Second)
+		return s.restartHold(o, now), max(d, time.Second)
 	}
 	return s, s.Since.Add(d).Sub(now)
+}
+
+func (s State) restartHold(o Observed, now time.Time) State {
+	if !o.RoutesCurrent && now.Sub(s.Since) >= time.Second { // not on every pass: each change is a write that wakes us
+		s.Since = now
+	}
+	return s
 }
 
 func (s State) prepare(o Observed, now time.Time) (State, time.Duration) {

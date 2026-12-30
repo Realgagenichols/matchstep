@@ -4125,9 +4125,11 @@ spec:
                 type: string
               failedRevision:
                 type: string
-              healthyGeneration:
-                format: int64
-                type: integer
+              healthyReplicas:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                type: object
               members:
                 items:
                   properties:

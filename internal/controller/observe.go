@@ -22,7 +22,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -37,8 +36,10 @@ const istioProxy = "istio-proxy"
 type observation struct {
 	deployments    []appsv1.Deployment
 	candidateReady bool
-	routesCurrent  bool
-	retiringGone   bool
+	// candidateShrunk means a member has fewer pods than when the candidate was last ready.
+	candidateShrunk bool
+	routesCurrent   bool
+	retiringGone    bool
 	// problem explains why ready pods still cannot take traffic.
 	problem string
 }
@@ -54,8 +55,10 @@ func (r *ReleaseGroupReconciler) observe(
 		if saw.candidateReady, saw.problem, err = r.candidateReady(ctx, group, saw.deployments); err != nil {
 			return saw, err
 		}
+		// Available pods that still cannot take traffic are as bad as missing ones.
+		saw.candidateShrunk = shrunk(group, saw.deployments) || allAvailable(group, saw.deployments)
 	}
-	if saw.routesCurrent, err = r.routesCurrent(ctx, group, desired); err != nil {
+	if saw.routesCurrent, err = r.routesCurrent(ctx, group, desired, saw.deployments); err != nil {
 		return saw, err
 	}
 	if status.Phase == releasev1alpha1.PhaseRemoving {
@@ -109,24 +112,35 @@ func allAvailable(group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Depl
 	return true
 }
 
-// servicesInPlace reports whether the Services that lead to the candidate exist and are ours.
+// servicesInPlace reports whether the Services that lead to the candidate exist and are ours. Without
+// them the candidate cannot answer, however healthy its pods are.
 func (r *ReleaseGroupReconciler) servicesInPlace(ctx context.Context, group *releasev1alpha1.ReleaseGroup) (bool, error) {
 	for _, m := range group.Spec.Members {
-		for _, name := range []string{m.Name, routing.ServiceName(m.Name, group.Status.CandidateRevision)} {
-			var svc corev1.Service
-			err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, &svc)
-			if apierrors.IsNotFound(err) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			if !metav1.IsControlledBy(&svc, group) || !servesPort(&svc, m.Port) {
-				return false, nil
-			}
+		var svc corev1.Service
+		name := routing.ServiceName(m.Name, group.Status.CandidateRevision)
+		err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, &svc)
+		if err != nil || !metav1.IsControlledBy(&svc, group) {
+			return false, client.IgnoreNotFound(err)
 		}
 	}
 	return true, nil
+}
+
+// shrunk reports whether any member of the candidate has fewer pods than when it was last fully available.
+func shrunk(group *releasev1alpha1.ReleaseGroup, deployments []appsv1.Deployment) bool {
+	available := map[string]int32{}
+	for _, d := range deployments {
+		if d.Labels[routing.LabelRevision] == group.Status.CandidateRevision && d.DeletionTimestamp.IsZero() {
+			available[d.Labels[routing.LabelMember]] = d.Status.AvailableReplicas
+		}
+	}
+	for _, m := range group.Spec.Members {
+		// Scaling down on purpose is not shrinking.
+		if available[m.Name] < min(group.Status.HealthyReplicas[m.Name], replicas(m)) {
+			return true
+		}
+	}
+	return false
 }
 
 // podsOf lists pods straight from the API server; caching every pod in the cluster would cost too much memory.

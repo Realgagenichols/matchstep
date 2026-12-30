@@ -184,6 +184,13 @@ func (in *ReleaseGroupStatus) DeepCopyInto(out *ReleaseGroupStatus) {
 		in, out := &in.UnhealthySince, &out.UnhealthySince
 		*out = (*in).DeepCopy()
 	}
+	if in.HealthyReplicas != nil {
+		in, out := &in.HealthyReplicas, &out.HealthyReplicas
+		*out = make(map[string]int32, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Members != nil {
 		in, out := &in.Members, &out.Members
 		*out = make([]MemberStatus, len(*in))

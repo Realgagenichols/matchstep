@@ -183,9 +183,9 @@ type ReleaseGroupStatus struct {
 	// UnhealthySince is when a candidate that is serving traffic became short of pods.
 	// +optional
 	UnhealthySince *metav1.MicroTime `json:"unhealthySince,omitempty"`
-	// HealthyGeneration is the last spec generation at which the candidate was fully available.
+	// HealthyReplicas is how many pods of each member the candidate had when it was last fully available.
 	// +optional
-	HealthyGeneration int64 `json:"healthyGeneration,omitempty"`
+	HealthyReplicas map[string]int32 `json:"healthyReplicas,omitempty"`
 	// +optional
 	FailedRevision string `json:"failedRevision,omitempty"`
 	// FailedAttempt identifies the templates and rollout settings that failed.

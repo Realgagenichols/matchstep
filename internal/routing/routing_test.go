@@ -54,6 +54,9 @@ func answers(t *testing.T, vs *istio.VirtualService, c caller) map[string]int32 
 			continue
 		}
 		out := map[string]int32{}
+		if r := rule.DirectResponse; r != nil {
+			out[fmt.Sprint(r.Status)] = 100
+		}
 		for _, d := range rule.Route {
 			w := d.Weight
 			if len(rule.Route) == 1 {
@@ -135,8 +138,8 @@ func TestMembersThatComeAndGo(t *testing.T) {
 	for _, tt := range []struct {
 		target, from, want string
 	}{
-		{"cache", "b", "cache-b"}, {"cache", "a", "cache"}, {"cache", "", "cache"},
-		{"legacy", "a", "legacy-a"}, {"legacy", "b", "legacy-a"}, {"legacy", "", "legacy-a"},
+		{"cache", "b", "cache-b"}, {"cache", "a", "503"}, {"cache", "", "cache"},
+		{"legacy", "a", "legacy-a"}, {"legacy", "b", "503"}, {"legacy", "", "legacy-a"},
 	} {
 		if got := answers(t, rules[tt.target], caller{"default", "shop", tt.from}); !reflect.DeepEqual(got, map[string]int32{tt.want: 100}) {
 			t.Errorf("%q calling %s gets %v, want %s", tt.from, tt.target, got, tt.want)

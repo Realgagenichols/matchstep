@@ -20,11 +20,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"slices"
+	"strconv"
 
 	istio "istio.io/api/networking/v1alpha3"
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,54 +54,76 @@ func (s *snapshot) ports() map[string]int32 {
 // live holds the snapshots of the revisions in use, by revision name.
 type live map[string]*snapshot
 
-// loadLive returns the revisions named in status. What was stored when a revision started always wins over
-// the spec, which may have changed in ways that do not alter the revision, such as a member's port.
-func (r *ReleaseGroupReconciler) loadLive(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, desired string,
-) (live, error) {
-	out := live{}
-	for _, rev := range []string{group.Status.StableRevision, group.Status.CandidateRevision, group.Status.RetiringRevision} {
-		if rev == "" {
-			continue
-		}
-		var stored appsv1.ControllerRevision
-		name := snapshotName(group, rev)
-		err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, &stored)
-		if apierrors.IsNotFound(err) && rev == desired {
-			out[rev] = &snapshot{Entry: group.Spec.Entry, Members: group.Spec.Members}
-			continue
-		}
-		if apierrors.IsNotFound(err) {
-			return nil, &blockedError{fmt.Sprintf("ControllerRevision %s, the record of a running revision, is missing", name)}
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !metav1.IsControlledBy(&stored, group) {
-			return nil, notOurs("ControllerRevision", name)
-		}
-		var s snapshot
-		if err := json.Unmarshal(stored.Data.Raw, &s); err != nil {
-			return nil, &blockedError{fmt.Sprintf("ControllerRevision %s cannot be read", name)}
-		}
-		out[rev] = &s
-	}
-	return out, nil
+// inOrder returns the revisions in use, those with running pods first.
+func inOrder(status *releasev1alpha1.ReleaseGroupStatus) []string {
+	all := []string{status.StableRevision, status.RetiringRevision, status.CandidateRevision}
+	return slices.DeleteFunc(all, func(rev string) bool { return rev == "" })
 }
 
-func (r *ReleaseGroupReconciler) saveSnapshot(ctx context.Context, group *releasev1alpha1.ReleaseGroup, rev string) error {
-	var stored appsv1.ControllerRevision
-	name := snapshotName(group, rev)
-	err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, &stored)
-	if !apierrors.IsNotFound(err) {
-		return err
+// loadLive returns the revisions named in status, and which of them have no stored snapshot yet.
+//
+// What was stored when a revision started always wins over the spec, which may have changed in ways that
+// do not alter the revision, such as a member's port. If the stored snapshot is lost, the running
+// Deployments describe the revision just as well. A revision with nothing left at all comes back empty
+// rather than as an error: returning traffic to stable must never depend on what became of the others.
+func (r *ReleaseGroupReconciler) loadLive(
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, desired string, deployments []appsv1.Deployment,
+) (revisions live, unsaved []string, err error) {
+	revisions = live{}
+	for _, rev := range inOrder(&group.Status) {
+		var stored appsv1.ControllerRevision
+		err := r.Live.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: snapshotName(group, rev)}, &stored)
+		if client.IgnoreNotFound(err) != nil {
+			return nil, nil, err
+		}
+		var s snapshot
+		if err == nil && metav1.IsControlledBy(&stored, group) && json.Unmarshal(stored.Data.Raw, &s) == nil {
+			revisions[rev] = &s
+			continue
+		}
+		rebuilt := fromDeployments(rev, deployments)
+		if rev == desired {
+			// The spec still has every member, even one whose Deployment is lost too. Only ports can differ.
+			ports := rebuilt.ports()
+			rebuilt = &snapshot{Entry: group.Spec.Entry, Members: slices.Clone(group.Spec.Members)}
+			for i := range rebuilt.Members {
+				if port, ok := ports[rebuilt.Members[i].Name]; ok {
+					rebuilt.Members[i].Port = port
+				}
+			}
+		}
+		revisions[rev] = rebuilt
+		if len(rebuilt.Members) > 0 {
+			unsaved = append(unsaved, rev)
+		}
 	}
-	raw, err := json.Marshal(snapshot{Entry: group.Spec.Entry, Members: group.Spec.Members})
+	return revisions, unsaved, nil
+}
+
+// fromDeployments rebuilds a snapshot from the Deployments made from it.
+func fromDeployments(rev string, deployments []appsv1.Deployment) *snapshot {
+	s := &snapshot{}
+	for _, d := range deployments {
+		port, err := strconv.ParseInt(d.Annotations[annotationPort], 10, 32)
+		if d.Labels[routing.LabelRevision] != rev || err != nil {
+			continue
+		}
+		s.Entry = d.Annotations[annotationEntry]
+		s.Members = append(s.Members, releasev1alpha1.Member{
+			Name: d.Labels[routing.LabelMember], Port: int32(port), Replicas: d.Spec.Replicas, Template: d.Spec.Template})
+	}
+	return s
+}
+
+func (r *ReleaseGroupReconciler) saveSnapshot(
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, rev string, s *snapshot,
+) error {
+	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
 	return r.create(ctx, group, &appsv1.ControllerRevision{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: revisionLabels(group, rev)},
+		ObjectMeta: metav1.ObjectMeta{Name: snapshotName(group, rev), Namespace: group.Namespace, Labels: revisionLabels(group, rev)},
 		Data:       runtime.RawExtension{Raw: raw},
 		Revision:   group.Generation,
 	})
@@ -158,13 +182,14 @@ func wantedRoutes(group *releasev1alpha1.ReleaseGroup, revisions live) (map[stri
 	return out, nil
 }
 
-// routes lists the group's VirtualServices straight from the API server, by name.
+// routes lists the group's VirtualServices straight from the API server, by name. It goes by owner, not by
+// label: labels can be edited away, and a rule we cannot see is a rule we cannot correct.
 func (r *ReleaseGroupReconciler) routes(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup,
 ) (map[string]*unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(newVirtualService().GroupVersionKind())
-	if err := r.Live.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{routing.LabelGroup: group.Name}); err != nil {
+	if err := r.Live.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
 		return nil, err
 	}
 	out := map[string]*unstructured.Unstructured{}
@@ -176,36 +201,73 @@ func (r *ReleaseGroupReconciler) routes(
 	return out, nil
 }
 
-// routesCurrent reports whether the rules in the cluster are the ones the saved status calls for.
+// routesCurrent reports whether everything that steers traffic is what the saved status calls for: the
+// VirtualServices for callers in the mesh, and the Services for callers outside it. Every hold in the
+// rollout relies on this, so nothing is promoted or deleted on the strength of a change that was refused.
+//
+// Only what leads to the stable revision or the candidate counts. Waiting for something that only the
+// retiring revision or a future one uses could keep a rollback from ever finishing.
 func (r *ReleaseGroupReconciler) routesCurrent(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, desired string,
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, desired string, deployments []appsv1.Deployment,
 ) (bool, error) {
 	if group.Status.Phase == "" {
 		return false, nil
 	}
-	revisions, err := r.loadLive(ctx, group, desired)
-	if _, blocked := err.(*blockedError); blocked { //nolint:errorlint // returned unwrapped
-		return false, nil // apply reports it
-	}
+	revisions, _, err := r.loadLive(ctx, group, desired, deployments)
 	if err != nil {
 		return false, err
 	}
-	want, err := wantedRoutes(group, revisions)
+	staying, leaving := map[string]bool{}, map[string]bool{}
+	for rev, s := range revisions {
+		for _, m := range s.Members {
+			if rev == group.Status.RetiringRevision {
+				leaving["podmap-"+m.Name] = true
+			} else {
+				staying[m.Name] = true
+			}
+		}
+	}
+	for m := range staying {
+		delete(leaving, "podmap-"+m)
+	}
+	wantRoutes, err := wantedRoutes(group, revisions)
 	if err != nil {
 		return false, err
 	}
-	have, err := r.routes(ctx, group)
+	haveRoutes, err := r.routes(ctx, group)
 	if err != nil {
 		return false, err
 	}
-	for name, w := range want {
-		if h, ok := have[name]; !ok || !sameSpec(w, h) {
+	for name, w := range wantRoutes {
+		if leaving[name] {
+			continue
+		}
+		if h, ok := haveRoutes[name]; !ok || !sameSpec(w, h) {
+			return false, nil
+		}
+	}
+	var services corev1.ServiceList
+	if err := r.Live.List(ctx, &services, client.InNamespace(group.Namespace)); err != nil {
+		return false, err
+	}
+	haveServices := map[string]*corev1.Service{}
+	for i := range services.Items {
+		haveServices[services.Items[i].Name] = &services.Items[i]
+	}
+	wantServices, _ := wantedServices(group, revisions)
+	for name, w := range wantServices {
+		rev, versioned := w.labels[routing.LabelRevision]
+		if !staying[w.labels[routing.LabelMember]] || (versioned && rev == group.Status.RetiringRevision) {
+			continue
+		}
+		if h, ok := haveServices[name]; !ok || !metav1.IsControlledBy(h, group) || !w.matches(h) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
+// applyRoutes updates every rule it can. One refusal must not keep the others from being corrected.
 func (r *ReleaseGroupReconciler) applyRoutes(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, revisions live,
 ) error {
@@ -217,19 +279,20 @@ func (r *ReleaseGroupReconciler) applyRoutes(
 	if err != nil {
 		return err
 	}
+	var blocked *blockedError
 	for name, w := range want {
 		h, ok := have[name]
-		if !ok {
-			if err := r.create(ctx, group, w); err != nil {
-				return err
-			}
+		switch {
+		case !ok:
+			err = r.create(ctx, group, w)
+		case sameSpec(w, h) && h.GetLabels()[routing.LabelGroup] == group.Name:
 			continue
+		default:
+			h.Object["spec"] = w.Object["spec"]
+			h.SetLabels(withLabels(h.GetLabels(), w.GetLabels()))
+			err = safe(r.Update(ctx, h), "VirtualService", name)
 		}
-		if sameSpec(w, h) {
-			continue
-		}
-		h.Object["spec"] = w.Object["spec"]
-		if err := safe(r.Update(ctx, h), "VirtualService", name); err != nil {
+		if err != nil && !errors.As(err, &blocked) {
 			return err
 		}
 	}
@@ -239,6 +302,9 @@ func (r *ReleaseGroupReconciler) applyRoutes(
 				return err
 			}
 		}
+	}
+	if blocked != nil {
+		return blocked
 	}
 	return nil
 }

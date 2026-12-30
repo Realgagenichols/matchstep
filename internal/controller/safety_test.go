@@ -130,7 +130,7 @@ func TestServicesSelectOneMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.eventually("ports restored", func() bool {
-		return w.Get(t.Context(), key, &s) == nil && servesPort(&s, 8080) && s.Spec.Ports[0].TargetPort == intstr.FromInt32(8080)
+		return w.Get(t.Context(), key, &s) == nil && len(s.Spec.Ports) == 1 && s.Spec.Ports[0].Port == 8080 && s.Spec.Ports[0].TargetPort == intstr.FromInt32(8080)
 	})
 }
 
@@ -543,7 +543,7 @@ func TestPortIsFreeOnceTheOldPodsAreGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		status := w.get("shop").Status
-		return status.StableRevision == c && status.Blocked == "" && servesPort(&s, 9090)
+		return status.StableRevision == c && status.Blocked == "" && s.Spec.Ports[0].Port == 9090
 	})
 }
 

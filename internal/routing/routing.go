@@ -22,6 +22,7 @@ package routing
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 
 	istio "istio.io/api/networking/v1alpha3"
@@ -73,16 +74,22 @@ func Members(in Input) map[string]*istio.VirtualService {
 	for m := range out {
 		vs := &istio.VirtualService{Hosts: []string{m}}
 		for _, r := range []*Revision{in.Candidate, in.Retiring, in.Stable} {
-			if !r.has(m) {
+			if r == nil {
 				continue
 			}
-			vs.Http = append(vs.Http, &istio.HTTPRoute{
-				Match: []*istio.HTTPMatchRequest{{
-					SourceNamespace: in.Namespace,
-					SourceLabels:    map[string]string{LabelGroup: in.Group, LabelRevision: r.Name},
-				}},
-				Route: []*istio.HTTPRouteDestination{r.to(m)},
-			})
+			rule := &istio.HTTPRoute{Match: []*istio.HTTPMatchRequest{{
+				SourceNamespace: in.Namespace,
+				SourceLabels:    map[string]string{LabelGroup: in.Group, LabelRevision: r.Name},
+			}}}
+			if r.has(m) {
+				rule.Route = []*istio.HTTPRouteDestination{r.to(m)}
+			} else {
+				// Letting this through would mix revisions now and break anyway once the other one is gone.
+				rule.DirectResponse = &istio.HTTPDirectResponse{Status: http.StatusServiceUnavailable,
+					Body: &istio.HTTPBody{Specifier: &istio.HTTPBody_String_{
+						String_: "podmap: " + m + " is not part of revision " + r.Name + "\n"}}}
+			}
+			vs.Http = append(vs.Http, rule)
 		}
 		// Everyone else counts as entry traffic if this is the entry in both revisions, and gets stable otherwise.
 		route := []*istio.HTTPRouteDestination{in.stable(m)}
