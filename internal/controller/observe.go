@@ -55,8 +55,14 @@ func (r *ReleaseGroupReconciler) observe(
 		if saw.candidateReady, saw.problem, err = r.candidateReady(ctx, group, saw.deployments); err != nil {
 			return saw, err
 		}
-		// Available pods that still cannot take traffic are as bad as missing ones.
-		saw.candidateShrunk = shrunk(group, saw.deployments) || allAvailable(group, saw.deployments)
+		if !saw.candidateReady {
+			// Pods that cannot be reached, or are up but cannot take traffic, are as bad as missing ones.
+			reachable, err := r.servicesInPlace(ctx, group)
+			if err != nil {
+				return saw, err
+			}
+			saw.candidateShrunk = !reachable || shrunk(group, saw.deployments) || allAvailable(group, saw.deployments)
+		}
 	}
 	if saw.routesCurrent, err = r.routesCurrent(ctx, group, desired, saw.deployments); err != nil {
 		return saw, err

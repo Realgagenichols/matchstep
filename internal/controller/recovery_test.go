@@ -526,3 +526,142 @@ func TestGatewayTrafficIsSplitToo(t *testing.T) {
 		return len(hosts) == 1 && hosts[0] == "shop.example" && split(vs) == "web-"+a+":50 web-"+b+":50"
 	})
 }
+
+// R7, R8: exposing a member differently makes the API server fill in fields that are not podmap's business.
+func TestNodePortServiceDoesNotStopReleases(t *testing.T) {
+	w := newWorld(t)
+	w.startController()
+	w.shiftTo50()
+	s := w.service("web")
+	s.Spec.Type = corev1.ServiceTypeNodePort
+	if err := w.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	port := w.service("web").Spec.Ports[0].NodePort
+	if port == 0 {
+		t.Fatal("no node port, so this proves nothing")
+	}
+	w.edit("shop", image(0, "web:v1"))
+	w.waitPhase("shop", stable)
+	c := w.release(image(0, "web:v3"))
+	w.edit("shop", func(g *group) { g.Spec.Rollout.Steps = steps(0, 100) })
+	w.makeAvailable("shop", c)
+	w.waitPhase("shop", stable)
+	if got := w.service("web").Spec; got.Selector[LabelRevision] != c || got.Ports[0].NodePort != port {
+		t.Errorf("web = %+v, want revision %s on node port %d", got, c, port)
+	}
+}
+
+// R2, R8: stable takes all traffic back when the release that lowered the count fails or is replaced.
+func TestStableKeepsItsPodsWhenTheReleaseEnds(t *testing.T) {
+	for _, ending := range []string{"failed", "superseded"} {
+		t.Run(ending, func(t *testing.T) {
+			w := newWorld(t)
+			w.startController()
+			three, one := int32(3), int32(1)
+			g := w.group("shop", "web")
+			g.Spec.Members[0].Replicas = &three
+			g.Spec.Rollout.Steps = steps(time.Minute, 50, 100)
+			a := w.install(g)
+			b := w.release(func(g *group) {
+				image(0, "web:v2")(g)
+				g.Spec.Members[0].Replicas = &one
+			})
+			if ending == "superseded" {
+				w.edit("shop", image(0, "web:v3"))
+				w.eventually("the next revision", func() bool {
+					c := w.get("shop").Status.CandidateRevision
+					return c != "" && c != b
+				})
+			} else {
+				w.makeAvailable("shop", b)
+				w.waitWeight(50)
+				w.loseAPod("web", b)
+				w.waitPhase("shop", failed)
+			}
+			w.always("stable keeps its pods", func() bool { return w.replicas("web", a) == 3 })
+			w.edit("shop", image(0, "web:v1"))
+			w.eventually("the lower count applies once stable is what the spec asks for", func() bool { return w.replicas("web", a) == 1 })
+		})
+	}
+}
+
+// R8, R10: a record with a member missing is reported, and never stored as if it were the whole revision.
+func TestPartialRecordIsNotTrusted(t *testing.T) {
+	w := newWorld(t)
+	stop := w.startController()
+	a, _ := w.shiftTo50()
+	stop()
+	w.deleteSnapshot(a)
+	if err := w.Delete(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "shop-orders-" + a, Namespace: w.ns}}); err != nil {
+		t.Fatal(err)
+	}
+	w.startController()
+	w.eventually("reported", func() bool { return strings.Contains(w.get("shop").Status.Blocked, "missing members: orders") })
+	w.edit("shop", image(0, "web:v1"))
+	w.waitPhase("shop", stable)
+	w.eventually("orders is back", func() bool {
+		return w.replicas("orders", a) == 1 && w.hasSnapshot(a) && w.get("shop").Status.Blocked == ""
+	})
+}
+
+// R8: a gateway setting Istio refuses must not keep customers on a revision that failed.
+func TestRefusedIngressEditDoesNotStopRollback(t *testing.T) {
+	w := newWorld(t)
+	stop := w.startController()
+	g := w.group("shop", "web")
+	g.Spec.Ingress = &releasev1alpha1.Ingress{Gateways: []string{"edge"}, Hosts: []string{"shop.example"}}
+	g.Spec.Rollout.Steps = steps(time.Minute, 50, 100)
+	a := w.install(g)
+	b := w.release(image(0, "web:v2"))
+	w.makeAvailable("shop", b)
+	gateway := func() string {
+		vs, err := w.route("podmap-ingress.shop")
+		if err != nil {
+			return ""
+		}
+		return split(vs)
+	}
+	w.eventually("rules at 50", func() bool { return gateway() == "web-"+a+":50 web-"+b+":50" })
+	stop()
+	w.edit("shop", func(g *group) { g.Spec.Ingress.Hosts = []string{"refused.example"} })
+	r := w.reconciler(interceptor.Funcs{Update: func(
+		ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption,
+	) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			if hosts, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "hosts"); len(hosts) > 0 && hosts[0] == "refused.example" {
+				return forbidden(obj)
+			}
+		}
+		return c.Update(ctx, obj, opts...)
+	}})
+	w.loseAPod("web", b)
+	w.eventually("customers back on stable", func() bool {
+		w.reconcile(r)
+		return gateway() == "web-"+a+":100"
+	})
+	if s := w.get("shop").Status; !strings.Contains(s.Blocked, "podmap-ingress.shop") {
+		t.Errorf("the refusal is not reported: %+v", s)
+	}
+}
+
+// R8: waiting for extra pods must not hide that the candidate cannot be reached.
+func TestScalingUpDoesNotHideALostService(t *testing.T) {
+	w := newWorld(t)
+	stop := w.startController()
+	a, b := w.shiftTo50()
+	stop()
+	n := int32(3)
+	w.edit("shop", func(g *group) { g.Spec.Members[0].Replicas = &n })
+	old := w.service("orders-" + b)
+	if err := w.Delete(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	w.create(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: w.ns},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}})
+	w.startController()
+	w.waitPhase("shop", failed)
+	if got := w.split("web"); got != "web-"+a+":100" {
+		t.Errorf("split = %s", got)
+	}
+}

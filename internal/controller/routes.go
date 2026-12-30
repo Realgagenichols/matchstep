@@ -21,8 +21,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	istio "istio.io/api/networking/v1alpha3"
 	appsv1 "k8s.io/api/apps/v1"
@@ -41,6 +43,9 @@ import (
 type snapshot struct {
 	Entry   string                   `json:"entry"`
 	Members []releasev1alpha1.Member `json:"members"`
+
+	// missing names members that a rebuild could not find.
+	missing []string
 }
 
 func (s *snapshot) ports() map[string]int32 {
@@ -93,7 +98,7 @@ func (r *ReleaseGroupReconciler) loadLive(
 			}
 		}
 		revisions[rev] = rebuilt
-		if len(rebuilt.Members) > 0 {
+		if rebuilt.complete() { // a partial record must never be stored as the truth
 			unsaved = append(unsaved, rev)
 		}
 	}
@@ -103,16 +108,30 @@ func (r *ReleaseGroupReconciler) loadLive(
 // fromDeployments rebuilds a snapshot from the Deployments made from it.
 func fromDeployments(rev string, deployments []appsv1.Deployment) *snapshot {
 	s := &snapshot{}
+	var all []string
 	for _, d := range deployments {
 		port, err := strconv.ParseInt(d.Annotations[annotationPort], 10, 32)
 		if d.Labels[routing.LabelRevision] != rev || err != nil {
 			continue
 		}
-		s.Entry = d.Annotations[annotationEntry]
+		s.Entry, all = d.Annotations[annotationEntry], strings.Split(d.Annotations[annotationMembers], ",")
 		s.Members = append(s.Members, releasev1alpha1.Member{
 			Name: d.Labels[routing.LabelMember], Port: int32(port), Replicas: d.Spec.Replicas, Template: d.Spec.Template})
 	}
+	found := s.ports()
+	for _, name := range all {
+		if _, ok := found[name]; !ok {
+			s.missing = append(s.missing, name)
+		}
+	}
 	return s
+}
+
+// complete reports whether every member of the revision is known.
+func (s *snapshot) complete() bool { return len(s.Members) > 0 && len(s.missing) == 0 }
+
+func (s *snapshot) names() []string {
+	return slices.Sorted(maps.Keys(s.ports()))
 }
 
 func (r *ReleaseGroupReconciler) saveSnapshot(
@@ -267,6 +286,27 @@ func (r *ReleaseGroupReconciler) routesCurrent(
 	return true, nil
 }
 
+// updateRoute makes have match want. If that is refused, it still moves the traffic: a host or gateway
+// the user got wrong must not keep customers on a revision that is being rolled back.
+func (r *ReleaseGroupReconciler) updateRoute(ctx context.Context, have, want *unstructured.Unstructured) error {
+	update := have.DeepCopy()
+	update.Object["spec"] = want.DeepCopy().Object["spec"]
+	update.SetLabels(withLabels(have.GetLabels(), want.GetLabels()))
+	refused := safe(r.Update(ctx, update), "VirtualService", have.GetName())
+	if _, ok := errors.AsType[*blockedError](refused); !ok {
+		return refused
+	}
+	only := have.DeepCopy()
+	rules, _, _ := unstructured.NestedFieldCopy(want.Object, "spec", "http")
+	if err := unstructured.SetNestedField(only.Object, rules, "spec", "http"); err != nil || sameSpec(only, have) {
+		return refused
+	}
+	if err := safe(r.Update(ctx, only), "VirtualService", have.GetName()); err != nil {
+		return err
+	}
+	return refused
+}
+
 // applyRoutes updates every rule it can. One refusal must not keep the others from being corrected.
 func (r *ReleaseGroupReconciler) applyRoutes(
 	ctx context.Context, group *releasev1alpha1.ReleaseGroup, revisions live,
@@ -288,9 +328,7 @@ func (r *ReleaseGroupReconciler) applyRoutes(
 		case sameSpec(w, h) && h.GetLabels()[routing.LabelGroup] == group.Name:
 			continue
 		default:
-			h.Object["spec"] = w.Object["spec"]
-			h.SetLabels(withLabels(h.GetLabels(), w.GetLabels()))
-			err = safe(r.Update(ctx, h), "VirtualService", name)
+			err = r.updateRoute(ctx, h, w)
 		}
 		if err != nil && !errors.As(err, &blocked) {
 			return err

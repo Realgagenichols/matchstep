@@ -106,6 +106,7 @@ func TestServicesSelectOneMember(t *testing.T) {
 	w.install(w.group("shop", "web", "orders"))
 	rev := w.get("shop").Status.StableRevision
 	for _, name := range []string{"web", "orders"} {
+		w.eventually(name+" follows the status", func() bool { return w.service(name).Spec.Selector[LabelRevision] == rev })
 		var s corev1.Service
 		if err := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: name}, &s); err != nil {
 			t.Fatal(err)

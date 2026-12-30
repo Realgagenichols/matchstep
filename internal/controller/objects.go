@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -44,8 +45,9 @@ const (
 	noRevision = "none"
 
 	// These let a revision's snapshot be rebuilt from its Deployments.
-	annotationPort  = "podmap.dev/port"
-	annotationEntry = "podmap.dev/entry"
+	annotationPort    = "podmap.dev/port"
+	annotationEntry   = "podmap.dev/entry"
+	annotationMembers = "podmap.dev/members"
 )
 
 // blockedError is a problem retrying alone cannot fix. Its text is safe to log and show in status.
@@ -89,7 +91,7 @@ func (r *ReleaseGroupReconciler) apply(
 			continue
 		}
 		for _, m := range s.Members {
-			if err := r.ensureDeployment(ctx, group, m, rev, s.Entry, deployments); !keepGoing(err) {
+			if err := r.ensureDeployment(ctx, group, m, rev, s, deployments); !keepGoing(err) {
 				return err
 			}
 		}
@@ -99,6 +101,10 @@ func (r *ReleaseGroupReconciler) apply(
 	}
 	if err := r.cleanUp(ctx, group, revisions, deployments); err != nil {
 		return err
+	}
+	if s, ok := revisions[status.StableRevision]; ok && blocked == nil && !s.complete() {
+		blocked = &blockedError{fmt.Sprintf("the record of revision %s and some of its Deployments were deleted, "+
+			"so it cannot be fully restored; missing members: %s", status.StableRevision, strings.Join(s.missing, ", "))}
 	}
 	if blocked != nil {
 		return blocked
@@ -131,7 +137,14 @@ type wantedService struct {
 }
 
 func (w wantedService) matches(s *corev1.Service) bool {
-	return equality.Semantic.DeepEqual(s.Spec.Selector, w.selector) && equality.Semantic.DeepEqual(s.Spec.Ports, w.ports)
+	return equality.Semantic.DeepEqual(s.Spec.Selector, w.selector) && w.portsMatch(s)
+}
+
+// portsMatch looks only at what podmap sets. The API server and users may fill in the rest, such as a node port.
+func (w wantedService) portsMatch(s *corev1.Service) bool {
+	return slices.EqualFunc(s.Spec.Ports, w.ports, func(a, b corev1.ServicePort) bool {
+		return a.Name == b.Name && a.Protocol == b.Protocol && a.Port == b.Port && a.TargetPort == b.TargetPort
+	})
 }
 
 // wantedServices returns one Service per member per live revision, plus the main one members call. The
@@ -218,12 +231,15 @@ func (r *ReleaseGroupReconciler) ensureService(
 		return nil
 	}
 	patch := client.MergeFrom(svc.DeepCopy())
-	svc.Labels, svc.Spec.Selector, svc.Spec.Ports = labels, want.selector, want.ports
+	svc.Labels, svc.Spec.Selector = labels, want.selector
+	if !want.portsMatch(&svc) {
+		svc.Spec.Ports = want.ports
+	}
 	return safe(r.Patch(ctx, &svc, patch), "Service", name)
 }
 
 func (r *ReleaseGroupReconciler) ensureDeployment(
-	ctx context.Context, group *releasev1alpha1.ReleaseGroup, m releasev1alpha1.Member, rev, entry string, existing []appsv1.Deployment,
+	ctx context.Context, group *releasev1alpha1.ReleaseGroup, m releasev1alpha1.Member, rev string, s *snapshot, existing []appsv1.Deployment,
 ) error {
 	name := deploymentName(group, m.Name, rev)
 	for i := range existing {
@@ -252,14 +268,16 @@ func (r *ReleaseGroupReconciler) ensureDeployment(
 	}
 	return r.create(ctx, group, &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: group.Namespace, Labels: labels,
-			Annotations: map[string]string{annotationPort: fmt.Sprint(m.Port), annotationEntry: entry}},
+			Annotations: map[string]string{
+				annotationPort: fmt.Sprint(m.Port), annotationEntry: s.Entry, annotationMembers: strings.Join(s.names(), ",")}},
 		Spec: appsv1.DeploymentSpec{Replicas: &n, Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
 	})
 }
 
-// beingReplaced reports whether rev is on its way out of a release that is still going on.
+// beingReplaced reports whether rev is on its way out, or would be if the release the spec asks for had
+// not failed. Such a stable revision may be carrying all the traffic.
 func beingReplaced(group *releasev1alpha1.ReleaseGroup, rev string) bool {
-	return rev == group.Status.RetiringRevision || (rev == group.Status.StableRevision && group.Status.CandidateRevision != "")
+	return rev == group.Status.RetiringRevision || rev != group.Status.Revision
 }
 
 // scale applies replica counts from the spec to every live revision. A revision being replaced is only
