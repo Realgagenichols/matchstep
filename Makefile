@@ -108,6 +108,11 @@ demo-build: ## Build the demo service image for this machine's architecture.
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(shell go env GOARCH) go build -trimpath -o bin/linux/demo ./demo/service
 	$(CONTAINER_TOOL) build -t podmap-demo:dev -f demo/service/Dockerfile .
 
+.PHONY: demo
+demo: ## Compare a plain rolling update with podmap on a local cluster. Creates the cluster if needed.
+	hack/dev-cluster.sh up
+	go run ./demo/compare
+
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end tests on the cluster made by hack/dev-cluster.sh.
 	KUBECONFIG=$(shell pwd)/bin/kubeconfig go test -tags e2e -count=1 -v -timeout 9m ./test/e2e

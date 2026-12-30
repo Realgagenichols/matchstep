@@ -4,9 +4,23 @@ Release dependent Kubernetes services together, in any order.
 
 When services depend on each other, a normal rolling update briefly lets new pods call old ones and old pods call new ones. The usual fix is to deploy them one at a time, in the right order. podmap treats the services as one unit instead: new pods call only new pods, old pods call only old pods, and customers move across once the whole new set is ready.
 
-In the end-to-end tests, two releases under load served about 28,000 requests with none failed and none answered by a mix of versions, while the controller was killed halfway through one of them. With one service's routing rules removed, the same load does report mixed answers.
+## See it
 
-> **Status: milestone 2 of 3.** Still to come: a one-command demo against a plain rolling update, and sticky sessions.
+```sh
+make demo
+```
+
+This needs Docker, Go, `kind` and `kubectl`, and takes a few minutes the first time. It creates a local cluster and upgrades the same three services twice, side by side and under the same load: once as ordinary rolling updates, once through podmap. Version 2 cannot talk to version 1. One run on a laptop:
+
+```
+                          Requests   Broken by version mismatch   Failed otherwise   Time
+   Plain rolling update       1804                          279                  0    13s
+                 podmap       3362                            0                  0    28s
+```
+
+Both sides have the same mesh, readiness probes and graceful shutdown. The command fails unless the plain update breaks requests and podmap breaks none. podmap is slower because it starts the whole new set first and then moves customers in steps.
+
+The end-to-end tests go further. Two releases served about 40,000 requests with none failed and none answered by a mix of versions, although the controller was killed halfway through one and the other was replaced midway. With one service's routing rules removed, the same load does report mixed answers.
 
 ## How it works
 
@@ -37,6 +51,8 @@ podmap hashes all the pod templates into one **revision**. Change any of them an
 
 If the new set never becomes ready, or loses pods while it is serving, all traffic goes back to the old set and the new one is removed as a unit. Your services need no code changes: Istio matches on the caller's pod labels, not on headers.
 
+While customers are moving, podmap sets a session cookie at the entry. Someone who has reached the new version stays on it, unless it is rolled back. Everyone else is drawn once per step, so 10% means 10% of customers and not 10% of clicks. Clients that ignore cookies are drawn on every request.
+
 | Phase | Meaning |
 |---|---|
 | `Preparing` | The new set is starting and gets no traffic |
@@ -47,9 +63,9 @@ If the new set never becomes ready, or loses pods while it is serving, all traff
 | `Stable` | Only the wanted revision is running |
 | `Failed` | The new set was removed; it is not retried until a pod template or rollout setting changes |
 
-## Try it
+## Try your own
 
-Needs Docker, Go, `kind` and `kubectl`. The script uses its own kubeconfig, so it cannot touch your other clusters.
+The script uses its own kubeconfig, so it cannot touch your other clusters.
 
 ```sh
 hack/dev-cluster.sh up      # kind, Istio and podmap
@@ -75,6 +91,8 @@ Decisions live in pure packages (`internal/revision`, `internal/rollout`); `inte
 - Matching ends at a service outside the group: if it calls back in, it gets the stable revision.
 - If a new version breaks after it gets traffic, its share of requests can fail until podmap rolls back (10 seconds by default).
 - If podmap itself crashes, nothing rolls back until its replacement takes over, which can take 15 to 20 seconds. Traffic keeps flowing as it was. A planned restart hands over in under a second.
+- Callers outside the mesh can keep connections open to old pods after the switch, and podmap cannot close those. Give your containers a short `preStop` delay, as in the [sample](config/samples/release_v1alpha1_releasegroup.yaml).
+- During a release, answers from the entry carry a `Set-Cookie` header, so a shared cache in front of it may not store them.
 - A release temporarily runs two full sets of pods. Lowering a replica count in the same edit affects only the new set. If that release fails, the old set keeps its count until the spec asks for it again or a release succeeds.
 - If a Deployment of the old set is deleted by hand after a failed release that lowered its count, it can come back with fewer pods than it had.
 - Raising a replica count during a release pauses it until the new pods are up, however long that takes.

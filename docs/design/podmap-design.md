@@ -34,7 +34,9 @@ podmap's angle: no app changes, one resource, and a measured demonstration.
 
 **Go with controller-runtime.** The standard stack for controllers, and what a reviewer in this field expects.
 
-**Sticky cookie pins clients to the candidate only.** Stable clients are re-rolled per request, so a client moves old to new once and never back. The cost: returning clients reach the candidate faster than the weight suggests.
+**A cookie pins customers on both sides.** The first design pinned only those who had reached the candidate and drew everyone else on every request. A customer making 20 requests at a 10% step then has an 88% chance of being moved, so the steps meant little. Stable's pin names the step and expires with it, so each step draws the remaining customers once more. That overshoots slightly: after 10%, a 50% step ends near 55%. A browser that opens the site with several requests at once can receive both cookies; the last one wins.
+
+**The demo's plain side is a good one.** It shares the mesh and has readiness probes and graceful shutdown, so its failures come only from versions meeting. The run fails if nothing breaks there.
 
 ## Main risks
 1. **Istio updates are not instant.** Each proxy receives rules at a different time. R7's ordering and delay reduce the risk; the end-to-end test under load is what checks it.

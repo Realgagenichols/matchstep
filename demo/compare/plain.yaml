@@ -1,0 +1,91 @@
+# Three ordinary Deployments, upgraded together the way "kubectl apply" does it. Everything that could make
+# this side look worse than it is has been taken care of: same mesh, readiness probes, graceful shutdown.
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  selector: {app: web}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata:
+      labels: {app: web, sidecar.istio.io/inject: "true"}
+    spec:
+      containers:
+        - name: app
+          image: podmap-demo:dev
+          imagePullPolicy: Never
+          args: [serve]
+          env:
+            - {name: NAME, value: web}
+            - {name: VERSION, value: $VERSION}
+            - {name: STRICT, value: "true"}
+            - {name: CALLS, value: "http://orders:8080,http://pricing:8080"}
+          readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+          lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders}
+spec:
+  selector: {app: orders}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata:
+      labels: {app: orders, sidecar.istio.io/inject: "true"}
+    spec:
+      containers:
+        - name: app
+          image: podmap-demo:dev
+          imagePullPolicy: Never
+          args: [serve]
+          env:
+            - {name: NAME, value: orders}
+            - {name: VERSION, value: $VERSION}
+            - {name: STRICT, value: "true"}
+            - {name: CALLS, value: "http://pricing:8080"}
+          readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+          lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pricing}
+spec:
+  selector: {app: pricing}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pricing}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: pricing}}
+  template:
+    metadata:
+      labels: {app: pricing, sidecar.istio.io/inject: "true"}
+    spec:
+      containers:
+        - name: app
+          image: podmap-demo:dev
+          imagePullPolicy: Never
+          args: [serve]
+          env:
+            - {name: NAME, value: pricing}
+            - {name: VERSION, value: $VERSION}
+            - {name: STRICT, value: "true"}
+          readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+          lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping

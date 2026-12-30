@@ -163,12 +163,17 @@ The project SHALL include a one-command local demo with three services whose v1 
 ### Should Have
 
 #### S1: Sticky customers
-A client that has reached the candidate SHOULD keep reaching it for the rest of that rollout, using a cookie set at the entry member.
+A client that has reached the candidate SHOULD keep reaching it for the rest of that rollout, using a cookie set at the entry member. Other clients SHOULD be drawn once per step, so that the weight is a share of clients. A cookie SHALL NOT take a group pod to another revision.
 
 ##### Scenario: No flapping
 - GIVEN a client that keeps cookies and has been served by the candidate
 - WHEN it sends more requests during the rollout
 - THEN the candidate serves all of them, unless a rollback occurs
+
+##### Scenario: Weight means customers
+- GIVEN clients that keep cookies and make many requests each
+- WHEN the candidate is at 50%
+- THEN about half of the clients are on it, not nearly all of them
 
 ### Nice to Have
 
@@ -221,8 +226,8 @@ See `docs/design/podmap-design.md`.
 - [x] R1, R2, R3, R10 (M1 phases), R11 → unit tests and envtest (real API server, no cluster)
 - [x] R5–R9 → table tests on the state machine with a fake clock, plus envtest
 - [x] R4, R5, R6, R8 → end-to-end on kind with real Istio; generated YAML alone does not prove routing
-- [ ] S1 → end-to-end on kind
-- [ ] R12 → the demo itself; the plain rollout is the control that proves the detector works
+- [x] S1 → rule evaluation tests, and end-to-end on kind
+- [x] R12 → the demo itself; the plain rollout is the control that proves the detector works
 
 ### Acceptance Criteria
 - [ ] All scenario tests pass

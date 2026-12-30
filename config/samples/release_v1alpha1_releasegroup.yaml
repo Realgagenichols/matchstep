@@ -17,6 +17,8 @@ spec:
               readinessProbe:
                 httpGet: {path: /, port: 8080}
                 periodSeconds: 1
+              lifecycle:
+                preStop: {sleep: {seconds: 5}} # let callers outside the mesh leave first
               resources:
                 requests: {cpu: 10m, memory: 16Mi}
                 limits: {memory: 32Mi}

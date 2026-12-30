@@ -23,7 +23,9 @@ package routing
 import (
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 
 	istio "istio.io/api/networking/v1alpha3"
 )
@@ -95,6 +97,7 @@ func Members(in Input) map[string]*istio.VirtualService {
 		route := []*istio.HTTPRouteDestination{in.stable(m)}
 		if in.Stable != nil && in.Candidate != nil && in.Stable.Entry == m && in.Candidate.Entry == m {
 			route = in.split(m, m)
+			vs.Http = append(vs.Http, in.returning(m, m)...)
 		}
 		vs.Http = append(vs.Http, &istio.HTTPRoute{Route: route})
 		out[m] = vs
@@ -112,13 +115,15 @@ func Ingress(in Input) *istio.VirtualService {
 		return nil
 	}
 	route := []*istio.HTTPRouteDestination{in.stable(first.Entry)}
+	var rules []*istio.HTTPRoute
 	if in.Stable != nil && in.Candidate != nil {
 		route = in.split(in.Stable.Entry, in.Candidate.Entry)
+		rules = in.returning(in.Stable.Entry, in.Candidate.Entry)
 	}
 	return &istio.VirtualService{
 		Hosts:    slices.Clone(in.Hosts),
 		Gateways: slices.Clone(in.Gateways),
-		Http:     []*istio.HTTPRoute{{Route: route}},
+		Http:     append(rules, &istio.HTTPRoute{Route: route}),
 	}
 }
 
@@ -131,7 +136,39 @@ func (in Input) split(stableEntry, candidateEntry string) []*istio.HTTPRouteDest
 	}
 	old, next := in.stable(stableEntry), in.Candidate.to(candidateEntry)
 	old.Weight, next.Weight = 100-in.Weight, in.Weight
+	old.Headers, next.Headers = in.remember(in.stablePin()), in.remember(in.Candidate.Name)
 	return []*istio.HTTPRouteDestination{old, next}
+}
+
+// returning sends customers who carry our cookie back to where they were. Each customer is thus drawn
+// once per step, so the weight is a share of customers and not of requests: drawing on every request
+// would take almost everyone who makes a few of them to the candidate at the first step.
+//
+// The candidate's pin lasts for the whole release. Stable's lasts for one step, so that the next step
+// can move more customers over.
+func (in Input) returning(stableEntry, candidateEntry string) []*istio.HTTPRoute {
+	if in.Weight <= 0 || in.Weight >= 100 {
+		return nil // everyone goes to the same place
+	}
+	return []*istio.HTTPRoute{
+		{Match: in.recall(in.Candidate.Name), Route: []*istio.HTTPRouteDestination{in.Candidate.to(candidateEntry)}},
+		{Match: in.recall(in.stablePin()), Route: []*istio.HTTPRouteDestination{in.stable(stableEntry)}},
+	}
+}
+
+func (in Input) stablePin() string { return in.Stable.Name + "." + strconv.Itoa(int(in.Weight)) }
+
+func (in Input) cookie(pin string) string { return "podmap-" + in.Group + "=" + pin }
+
+// remember adds the cookie next to any the application sets. It ends with the browser session.
+func (in Input) remember(pin string) *istio.Headers {
+	return &istio.Headers{Response: &istio.Headers_HeaderOperations{
+		Add: map[string]string{"set-cookie": in.cookie(pin) + "; Path=/; HttpOnly; SameSite=Lax"}}}
+}
+
+func (in Input) recall(pin string) []*istio.HTTPMatchRequest {
+	return []*istio.HTTPMatchRequest{{Headers: map[string]*istio.StringMatch{"cookie": {
+		MatchType: &istio.StringMatch_Regex{Regex: "(.*; ?)?" + regexp.QuoteMeta(in.cookie(pin)) + "(;.*)?"}}}}}
 }
 
 // stable routes to the member's stable pods. Without any, it names the member's main Service, which then

@@ -51,11 +51,13 @@ func TestMain(m *testing.M) {
 const demoImage = "podmap-demo:dev"
 
 type stats struct {
-	Total    int            `json:"total"`
-	Failed   int            `json:"failed"`
-	Mixed    int            `json:"mixed"`
-	Versions map[string]int `json:"versions"`
-	Example  string         `json:"example"`
+	Total     int            `json:"total"`
+	Failed    int            `json:"failed"`
+	Mixed     int            `json:"mixed"`
+	Versions  map[string]int `json:"versions"`
+	Customers int            `json:"customers"`
+	Returned  int            `json:"returned"`
+	Example   string         `json:"example"`
 }
 
 type site struct {
@@ -131,6 +133,8 @@ func member(name, calls string) releasev1alpha1.Member {
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "app", Image: demoImage, ImagePullPolicy: corev1.PullNever, Args: []string{"serve"},
 			Env: []corev1.EnvVar{{Name: "NAME", Value: name}, {Name: "CALLS", Value: calls}, {Name: "VERSION", Value: "v1"}},
+			// Callers outside the mesh keep connections open, so a pod must not vanish the moment it is told to stop.
+			Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 5}}},
 			ReadinessProbe: &corev1.Probe{PeriodSeconds: 1, FailureThreshold: 1,
 				ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/ready", Port: intstr.FromInt32(8080)}}},
 		}}},
@@ -144,7 +148,7 @@ func (s *site) create(obj client.Object) {
 	}
 }
 
-func (s *site) load(name, inject, targets string) {
+func (s *site) load(name, inject, targets string, env ...corev1.EnvVar) {
 	s.t.Helper()
 	labels := map[string]string{"app": "load-" + name, "sidecar.istio.io/inject": inject}
 	s.create(&corev1.Pod{
@@ -152,7 +156,7 @@ func (s *site) load(name, inject, targets string) {
 			Annotations: map[string]string{"traffic.sidecar.istio.io/excludeInboundPorts": "9090"}},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "app", Image: demoImage, ImagePullPolicy: corev1.PullNever, Args: []string{"load"},
-			Env: []corev1.EnvVar{{Name: "TARGETS", Value: targets}},
+			Env: append(env, corev1.EnvVar{Name: "TARGETS", Value: targets}),
 		}}},
 	})
 }
@@ -223,7 +227,7 @@ func (s *site) waitWeight(n int32) {
 // clean checks that no client ever saw a mixed answer, and none failed.
 func (s *site) clean() {
 	s.t.Helper()
-	for _, load := range []string{"mesh", "plain"} {
+	for _, load := range []string{"mesh", "plain", "browser"} {
 		for target, got := range s.stats(load) {
 			s.t.Logf("%s/%s: %d requests, %d failed, %d mixed, versions %v", load, target, got.Total, got.Failed, got.Mixed, got.Versions)
 			if got.Total < 100 || got.Failed != 0 || got.Mixed != 0 {
@@ -247,7 +251,11 @@ func settings(pause int, weights ...int32) releasev1alpha1.RolloutSettings {
 
 // R4, R5, R6, R7, R10: a full release, with the controller killed halfway.
 func TestReleaseUnderLoad(t *testing.T) {
-	s := newSite(t, settings(8, 10, 50, 100))
+	s := newSite(t, settings(10, 10, 50, 100))
+	// Browsers: the same doors, but these customers keep their cookies.
+	s.load("browser", "true", "customers=http://web:8080,gateway=http://istio-ingressgateway.istio-system|"+s.ns+".example.com",
+		corev1.EnvVar{Name: "COOKIES", Value: "true"})
+	s.eventually("browsers", func() bool { return s.stats("browser")["gateway"].Versions["v1"] > 20 })
 	s.release("v2")
 	s.eventually("candidate pods", func() bool {
 		var pods corev1.PodList
@@ -265,6 +273,19 @@ func TestReleaseUnderLoad(t *testing.T) {
 		}
 	}
 	s.waitWeight(50)
+	time.Sleep(2 * time.Second) // let the rules spread and visits from the last step end
+	was := s.stats("browser")
+	time.Sleep(7 * time.Second)
+	now, v1, v2 := s.stats("browser"), 0, 0
+	for target := range now {
+		v1 += now[target].Versions["v1"] - was[target].Versions["v1"]
+		v2 += now[target].Versions["v2"] - was[target].Versions["v2"]
+	}
+	t.Logf("cookie-keeping customers at 50%%: %d requests on v1, %d on v2", v1, v2)
+	// Drawing on every request would put about 90% of a ten-request visit on v2.
+	if share := 100 * float64(v2) / float64(v1+v2); share < 25 || share > 75 {
+		t.Errorf("%.0f%% of cookie-keeping customers' requests on v2 at weight 50", share)
+	}
 	if err := s.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace("podmap-system"),
 		client.MatchingLabels{"control-plane": "controller-manager"}); err != nil {
 		t.Fatal(err)
@@ -278,6 +299,15 @@ func TestReleaseUnderLoad(t *testing.T) {
 	s.waitStable("v2")
 	time.Sleep(3 * time.Second)
 	s.clean()
+	for target, got := range s.stats("browser") {
+		if got.Customers < 100 || got.Returned != 0 {
+			t.Errorf("browser/%s: %d of %d customers went back to v1 after reaching v2", target, got.Returned, got.Customers)
+		}
+	}
+	// The control: without cookies the same visits do go back and forth.
+	if got := s.stats("mesh")["customers"]; got.Returned == 0 {
+		t.Error("no customer without cookies ever went back, so the count above proves nothing")
+	}
 	for _, target := range []string{"customers", "gateway", "orders"} {
 		if s.stats("mesh")[target].Versions["v2"] == 0 {
 			t.Errorf("%s never reached v2", target)

@@ -1,0 +1,16 @@
+# Customers: 100 requests a second at the front door, keeping their cookies like a browser does.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: load
+  labels: {app: load, sidecar.istio.io/inject: "true"}
+  annotations: {traffic.sidecar.istio.io/excludeInboundPorts: "9090"}
+spec:
+  containers:
+    - name: app
+      image: podmap-demo:dev
+      imagePullPolicy: Never
+      args: [load]
+      env:
+        - {name: TARGETS, value: "customers=http://web:8080"}
+        - {name: COOKIES, value: "true"}

@@ -1,0 +1,64 @@
+# The same three services as one group.
+apiVersion: release.podmap.dev/v1alpha1
+kind: ReleaseGroup
+metadata: {name: shop}
+spec:
+  entry: web
+  rollout:
+    steps:
+      - {weight: 10, pause: 5s}
+      - {weight: 50, pause: 5s}
+      - {weight: 100, pause: 0s}
+    propagationDelay: 3s
+    drainPeriod: 5s
+  members:
+    - name: web
+      port: 8080
+      replicas: 2
+      template:
+        spec:
+          containers:
+            - name: app
+              image: podmap-demo:dev
+              imagePullPolicy: Never
+              args: [serve]
+              env:
+                - {name: NAME, value: web}
+                - {name: VERSION, value: $VERSION}
+                - {name: STRICT, value: "true"}
+                - {name: CALLS, value: "http://orders:8080,http://pricing:8080"}
+              readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+              lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping
+    - name: orders
+      port: 8080
+      replicas: 2
+      template:
+        spec:
+          containers:
+            - name: app
+              image: podmap-demo:dev
+              imagePullPolicy: Never
+              args: [serve]
+              env:
+                - {name: NAME, value: orders}
+                - {name: VERSION, value: $VERSION}
+                - {name: STRICT, value: "true"}
+                - {name: CALLS, value: "http://pricing:8080"}
+              readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+              lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping
+    - name: pricing
+      port: 8080
+      replicas: 2
+      template:
+        spec:
+          containers:
+            - name: app
+              image: podmap-demo:dev
+              imagePullPolicy: Never
+              args: [serve]
+              env:
+                - {name: NAME, value: pricing}
+                - {name: VERSION, value: $VERSION}
+                - {name: STRICT, value: "true"}
+              readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1}
+              lifecycle: {preStop: {sleep: {seconds: 5}}} # leave the Service before stopping
