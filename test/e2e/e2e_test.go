@@ -38,7 +38,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 func TestMain(m *testing.M) {
@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-const demoImage = "podmap-demo:dev"
+const demoImage = "matchstep-demo:dev"
 
 type stats struct {
 	Total     int            `json:"total"`
@@ -276,7 +276,7 @@ func TestReleaseUnderLoad(t *testing.T) {
 	s.release("v2")
 	s.eventually("candidate pods", func() bool {
 		var pods corev1.PodList
-		_ = s.List(t.Context(), &pods, client.InNamespace(s.ns), client.MatchingLabels{"podmap.dev/revision": s.group().Status.CandidateRevision})
+		_ = s.List(t.Context(), &pods, client.InNamespace(s.ns), client.MatchingLabels{"matchstep.dev/revision": s.group().Status.CandidateRevision})
 		return len(pods.Items) == 6
 	})
 	s.waitWeight(10)
@@ -303,7 +303,7 @@ func TestReleaseUnderLoad(t *testing.T) {
 	if share := 100 * float64(v2) / float64(max(v1+v2, 1)); share < 25 || share > 75 {
 		t.Errorf("%.0f%% of cookie-keeping customers' requests on v2 at weight 50", share)
 	}
-	if err := s.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace("podmap-system"),
+	if err := s.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace("matchstep-system"),
 		client.MatchingLabels{"control-plane": "controller-manager"}); err != nil {
 		t.Fatal(err)
 	}
@@ -385,11 +385,11 @@ func TestLoadDetectsMixing(t *testing.T) {
 	s := newSite(t, settings(60, 50, 100))
 	s.release("v2")
 	s.waitWeight(50)
-	// Take the rules out of podmap's hands first, or it would put them right back.
+	// Take the rules out of matchstep's hands first, or it would put them right back.
 	rules := &unstructured.Unstructured{}
 	rules.SetAPIVersion("networking.istio.io/v1")
 	rules.SetKind("VirtualService")
-	if err := s.Get(t.Context(), client.ObjectKey{Namespace: s.ns, Name: "podmap-orders"}, rules); err != nil {
+	if err := s.Get(t.Context(), client.ObjectKey{Namespace: s.ns, Name: "matchstep-orders"}, rules); err != nil {
 		t.Fatal(err)
 	}
 	patch := client.MergeFrom(rules.DeepCopy())

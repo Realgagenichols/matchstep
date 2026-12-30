@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Creates a local kind cluster running Istio and podmap. Uses its own kubeconfig (bin/kubeconfig),
+# Creates a local kind cluster running Istio and matchstep. Uses its own kubeconfig (bin/kubeconfig),
 # so it can never touch the cluster your kubectl currently points at.
 #   hack/dev-cluster.sh up|down
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cluster=podmap-dev
+cluster=matchstep-dev
 istio=1.32.2
 export KUBECONFIG="$PWD/bin/kubeconfig"
 
@@ -42,7 +42,7 @@ up)
   # This changes the Docker VM until it restarts, not your computer.
   docker exec "$cluster-control-plane" sysctl -qw fs.inotify.max_user_instances=2048
   fetch_istioctl
-  load podmap:dev & load podmap-demo:dev &
+  load matchstep:dev & load matchstep-demo:dev &
   # Small requests, because this shares a laptop with everything else.
   "bin/istioctl-$istio" install -y --set profile=default \
     --set values.pilot.resources.requests.cpu=50m --set values.pilot.resources.requests.memory=256Mi \
@@ -51,8 +51,8 @@ up)
   wait
   # Server-side, because the CRD is too large for kubectl's client-side annotation.
   bin/kustomize build config/default | kubectl apply --server-side -f -
-  kubectl -n podmap-system rollout restart deployment/podmap-controller-manager
-  kubectl -n podmap-system rollout status deployment/podmap-controller-manager --timeout=90s
+  kubectl -n matchstep-system rollout restart deployment/matchstep-controller-manager
+  kubectl -n matchstep-system rollout status deployment/matchstep-controller-manager --timeout=90s
   echo "Ready. Run: export KUBECONFIG=$KUBECONFIG"
   ;;
 down)

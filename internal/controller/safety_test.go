@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 // R1: one undecodable duration would stop the controller for every group.
@@ -118,7 +118,7 @@ func TestServicesSelectOneMember(t *testing.T) {
 			t.Errorf("%s ports = %+v", name, p)
 		}
 	}
-	// Someone edits the Service by hand; podmap puts it back.
+	// Someone edits the Service by hand; matchstep puts it back.
 	var s corev1.Service
 	key := client.ObjectKey{Namespace: w.ns, Name: "web"}
 	if err := w.Get(t.Context(), key, &s); err != nil {
@@ -157,7 +157,7 @@ func TestLabelledStrangersAreLeftAlone(t *testing.T) {
 	}
 }
 
-// A blocked release still lets podmap scale the stable revision and remove an abandoned one.
+// A blocked release still lets matchstep scale the stable revision and remove an abandoned one.
 func TestBlockedReleaseStillTendsWhatIsRunning(t *testing.T) {
 	w := newWorld(t)
 	w.create(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: w.ns},
@@ -504,7 +504,7 @@ func TestDeploymentBeingDeletedDoesNotCount(t *testing.T) {
 	w.reconcile(r)
 	w.makeAvailable("shop", w.get("shop").Status.CandidateRevision)
 	d := w.deployments("shop")[0]
-	d.Finalizers = []string{"podmap.dev/test"}
+	d.Finalizers = []string{"matchstep.dev/test"}
 	if err := w.Update(t.Context(), &d); err != nil {
 		t.Fatal(err)
 	}

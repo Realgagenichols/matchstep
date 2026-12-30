@@ -31,11 +31,11 @@ import (
 	istio "istio.io/api/networking/v1alpha3"
 )
 
-// Labels on every pod podmap creates.
+// Labels on every pod matchstep creates.
 const (
-	LabelGroup    = "podmap.dev/group"
-	LabelMember   = "podmap.dev/member"
-	LabelRevision = "podmap.dev/revision"
+	LabelGroup    = "matchstep.dev/group"
+	LabelMember   = "matchstep.dev/member"
+	LabelRevision = "matchstep.dev/revision"
 )
 
 // Revision is a live version of the group.
@@ -116,7 +116,7 @@ func Members(in Input) map[string]*istio.VirtualService {
 
 func refuse(why string) *istio.HTTPDirectResponse {
 	return &istio.HTTPDirectResponse{Status: http.StatusServiceUnavailable,
-		Body: &istio.HTTPBody{Specifier: &istio.HTTPBody_String_{String_: "podmap: " + why + "\n"}}}
+		Body: &istio.HTTPBody{Specifier: &istio.HTTPBody_String_{String_: "matchstep: " + why + "\n"}}}
 }
 
 // Ingress returns the rules for traffic from gateways, or nil if there is none.
@@ -188,7 +188,7 @@ func (in Input) cookie(weight int32) string {
 	if weight == 100 {
 		place = "candidate"
 	}
-	return fmt.Sprintf("podmap-%s=%s.%s.%s", in.Group, in.Release, in.Candidate.Name, place)
+	return fmt.Sprintf("matchstep-%s=%s.%s.%s", in.Group, in.Release, in.Candidate.Name, place)
 }
 
 // remember adds the cookie next to any the application sets. It ends with the browser session.

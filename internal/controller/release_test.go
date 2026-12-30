@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 const rollingBack = releasev1alpha1.PhaseRollingBack
@@ -70,7 +70,7 @@ func split(vs *unstructured.Unstructured) string {
 func (w *world) split(member string) string {
 	w.t.Helper()
 	vs := newVirtualService()
-	if err := w.Get(w.t.Context(), client.ObjectKey{Namespace: w.ns, Name: "podmap-" + member}, vs); err != nil {
+	if err := w.Get(w.t.Context(), client.ObjectKey{Namespace: w.ns, Name: "matchstep-" + member}, vs); err != nil {
 		w.t.Fatal(err)
 	}
 	return split(vs)
@@ -116,7 +116,7 @@ func (w *world) record(entry string) *journal {
 			for e := range events.ResultChan() {
 				switch o := e.Object.(type) {
 				case *unstructured.Unstructured:
-					if o.GetName() == "podmap-"+entry && e.Type != watch.Deleted {
+					if o.GetName() == "matchstep-"+entry && e.Type != watch.Deleted {
 						j.add("split " + split(o))
 					}
 				case *appsv1.Deployment:
@@ -395,7 +395,7 @@ func TestInjectionIsRequestedUnlessChosen(t *testing.T) {
 	}
 }
 
-// R8: rollback needs the old revision, so podmap can rebuild it even though the spec has moved on.
+// R8: rollback needs the old revision, so matchstep can rebuild it even though the spec has moved on.
 func TestStableIsRebuiltDuringARelease(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
@@ -428,7 +428,7 @@ func TestRulesExistBeforePods(t *testing.T) {
 			rev := obj.GetLabels()[LabelRevision]
 			for _, m := range []string{"web", "orders"} {
 				vs := newVirtualService()
-				if err := c.Get(ctx, client.ObjectKey{Namespace: w.ns, Name: "podmap-" + m}, vs); err != nil {
+				if err := c.Get(ctx, client.ObjectKey{Namespace: w.ns, Name: "matchstep-" + m}, vs); err != nil {
 					t.Errorf("creating %s before the rules for %s: %v", obj.GetName(), m, err)
 				} else if !strings.Contains(fmt.Sprint(vs.Object["spec"]), m+"-"+rev) {
 					t.Errorf("creating %s but the rules for %s do not mention it", obj.GetName(), m)
@@ -459,7 +459,7 @@ func TestRefusedRulesHoldTheRelease(t *testing.T) {
 	r := w.reconciler(interceptor.Funcs{Update: func(
 		ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption,
 	) error {
-		if obj.GetName() == "podmap-web" {
+		if obj.GetName() == "matchstep-web" {
 			return forbidden(obj)
 		}
 		return c.Update(ctx, obj, opts...)
@@ -469,7 +469,7 @@ func TestRefusedRulesHoldTheRelease(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	s := w.get("shop").Status
-	if s.Weight != 100 || s.Phase != shifting || s.StableRevision != a || !strings.Contains(s.Blocked, "podmap-web") {
+	if s.Weight != 100 || s.Phase != shifting || s.StableRevision != a || !strings.Contains(s.Blocked, "matchstep-web") {
 		t.Errorf("status = %+v", s)
 	}
 	if len(w.revisions("shop")[a]) != 1 {
@@ -486,7 +486,7 @@ func TestRetryDoesNotHonourOldCookies(t *testing.T) {
 	g.Spec.Rollout.Steps = append(g.Spec.Rollout.Steps, steps(time.Minute, 50, 100)...)
 	w.install(g)
 	rules := func() string {
-		vs, err := w.route("podmap-web")
+		vs, err := w.route("matchstep-web")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,7 +494,9 @@ func TestRetryDoesNotHonourOldCookies(t *testing.T) {
 	}
 	b := w.release(image(0, "web:v2"))
 	w.makeAvailable("shop", b)
-	cookie := func(release int) string { return fmt.Sprintf("podmap-shop=%.8s-%d.%s.", w.get("shop").UID, release, b) }
+	cookie := func(release int) string {
+		return fmt.Sprintf("matchstep-shop=%.8s-%d.%s.", w.get("shop").UID, release, b)
+	}
 	first := cookie(2)
 	w.eventually("cookies for the first try", func() bool {
 		return strings.Contains(rules(), first+"candidate; Path") && strings.Contains(rules(), first+"stable-50; Path")
@@ -535,7 +537,7 @@ func TestEditedStepsKeepTheirCustomers(t *testing.T) {
 		t.Errorf("past weights = %v, want 10 and 20", got)
 	}
 	w.eventually("rules for both", func() bool {
-		vs, err := w.route("podmap-web")
+		vs, err := w.route("matchstep-web")
 		spec := fmt.Sprint(vs.Object["spec"])
 		return err == nil && strings.Contains(spec, "stable-10(") && strings.Contains(spec, "stable-20(")
 	})

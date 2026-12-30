@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command service is a tiny service for trying podmap. It has two modes.
+// Command service is a tiny service for trying matchstep. It has two modes.
 //
 //	service serve   answers with its own name and version plus the answers of the services it calls
 //	service load    calls targets continuously and counts failed answers and answers that mix versions

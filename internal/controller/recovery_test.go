@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 // These tests damage something mid-release, or have the API server refuse a change, and check that
@@ -148,7 +148,7 @@ func TestRulesWithoutLabelsAreStillManaged(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
 	a, b := w.shiftTo50()
-	vs, err := w.route("podmap-web")
+	vs, err := w.route("matchstep-web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestRulesWithoutLabelsAreStillManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.eventually("labels restored", func() bool {
-		vs, err := w.route("podmap-web")
+		vs, err := w.route("matchstep-web")
 		return err == nil && vs.GetLabels()[LabelGroup] == "shop"
 	})
 	w.loseAPod("orders", b)
@@ -175,7 +175,7 @@ func TestEditedRulesAreRestored(t *testing.T) {
 	want := "web-" + a + ":100"
 	w.eventually("rules", func() bool { return w.split("web") == want })
 	w.always("settled", func() bool { return w.split("web") == want })
-	vs, err := w.route("podmap-web")
+	vs, err := w.route("matchstep-web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestOneRefusalDoesNotStopTheRest(t *testing.T) {
 	stop()
 	r := w.reconciler(interceptor.Funcs{
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			if obj.GetName() != "podmap-web" {
+			if obj.GetName() != "matchstep-web" {
 				return forbidden(obj)
 			}
 			return c.Update(ctx, obj, opts...)
@@ -266,7 +266,7 @@ func TestOneRefusalDoesNotStopTheRest(t *testing.T) {
 	})
 	for range 3 { // the order is random, so once could be luck
 		for _, m := range append([]string{"web"}, others...) {
-			vs, err := w.route("podmap-" + m)
+			vs, err := w.route("matchstep-" + m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -498,14 +498,14 @@ func TestRemovedMemberLeavesNothing(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
 	w.install(w.group("shop", "web", "orders"))
-	if _, err := w.route("podmap-orders"); err != nil {
+	if _, err := w.route("matchstep-orders"); err != nil {
 		t.Fatal(err)
 	}
 	b := w.release(func(g *group) { g.Spec.Members = g.Spec.Members[:1] })
 	w.makeAvailable("shop", b)
 	w.waitPhase("shop", stable)
 	w.eventually("rules and Service removed", func() bool {
-		_, err := w.route("podmap-orders")
+		_, err := w.route("matchstep-orders")
 		gone := w.Get(t.Context(), client.ObjectKey{Namespace: w.ns, Name: "orders"}, &corev1.Service{})
 		return apierrors.IsNotFound(err) && apierrors.IsNotFound(gone)
 	})
@@ -522,7 +522,7 @@ func TestGatewayTrafficIsSplitToo(t *testing.T) {
 	b := w.release(image(0, "web:v2"))
 	w.makeAvailable("shop", b)
 	w.eventually("gateway rules at 50", func() bool {
-		vs, err := w.route("podmap-ingress.shop")
+		vs, err := w.route("matchstep-ingress.shop")
 		if err != nil {
 			return false
 		}
@@ -531,7 +531,7 @@ func TestGatewayTrafficIsSplitToo(t *testing.T) {
 	})
 }
 
-// R7, R8: exposing a member differently makes the API server fill in fields that are not podmap's business.
+// R7, R8: exposing a member differently makes the API server fill in fields that are not matchstep's business.
 func TestNodePortServiceDoesNotStopReleases(t *testing.T) {
 	w := newWorld(t)
 	w.startController()
@@ -642,7 +642,7 @@ func TestRefusedIngressEditDoesNotStopRollback(t *testing.T) {
 	b := w.release(image(0, "web:v2"))
 	w.makeAvailable("shop", b)
 	gateway := func() string {
-		vs, err := w.route("podmap-ingress.shop")
+		vs, err := w.route("matchstep-ingress.shop")
 		if err != nil {
 			return ""
 		}
@@ -666,7 +666,7 @@ func TestRefusedIngressEditDoesNotStopRollback(t *testing.T) {
 		w.reconcile(r)
 		return gateway() == "web-"+a+":100"
 	})
-	if s := w.get("shop").Status; !strings.Contains(s.Blocked, "podmap-ingress.shop") {
+	if s := w.get("shop").Status; !strings.Contains(s.Blocked, "matchstep-ingress.shop") {
 		t.Errorf("the refusal is not reported: %+v", s)
 	}
 }

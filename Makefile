@@ -1,5 +1,5 @@
 # Image URL to use all building/pushing image targets
-IMG ?= podmap:dev
+IMG ?= matchstep:dev
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
@@ -106,10 +106,10 @@ docker-build: manifests generate ## Build the manager image for this machine's a
 .PHONY: demo-build
 demo-build: ## Build the demo service image for this machine's architecture.
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(shell go env GOARCH) go build -trimpath -o bin/linux/demo ./demo/service
-	$(CONTAINER_TOOL) build -t podmap-demo:dev -f demo/service/Dockerfile .
+	$(CONTAINER_TOOL) build -t matchstep-demo:dev -f demo/service/Dockerfile .
 
 .PHONY: demo
-demo: ## Compare a plain rolling update with podmap on a local cluster. Creates the cluster if needed.
+demo: ## Compare a plain rolling update with matchstep on a local cluster. Creates the cluster if needed.
 	hack/dev-cluster.sh up
 	go run ./demo/compare
 

@@ -33,3 +33,10 @@ bin/
 .DS_Store
 .env
 kubeconfig*
+
+# Local working notes and AI assistant files
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+tasks/

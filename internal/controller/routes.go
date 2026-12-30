@@ -35,8 +35,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
-	"github.com/Realgagenichols/podmap/internal/routing"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
+	"github.com/Realgagenichols/matchstep/internal/routing"
 )
 
 // snapshot is the part of a spec that makes up a revision. It is stored in a ControllerRevision, so a
@@ -179,11 +179,11 @@ func wantedRoutes(group *releasev1alpha1.ReleaseGroup, revisions live) (map[stri
 	}
 	rules := map[string]*istio.VirtualService{}
 	for member, vs := range routing.Members(in) {
-		rules["podmap-"+member] = vs
+		rules["matchstep-"+member] = vs
 	}
 	// The dot keeps this apart from every member name, which cannot contain one.
 	if vs := routing.Ingress(in); vs != nil {
-		rules["podmap-ingress."+group.Name] = vs
+		rules["matchstep-ingress."+group.Name] = vs
 	}
 	out := map[string]*unstructured.Unstructured{}
 	for name, vs := range rules {
@@ -244,14 +244,14 @@ func (r *ReleaseGroupReconciler) routesCurrent(
 	for rev, s := range revisions {
 		for _, m := range s.Members {
 			if rev == group.Status.RetiringRevision {
-				leaving["podmap-"+m.Name] = true
+				leaving["matchstep-"+m.Name] = true
 			} else {
 				staying[m.Name] = true
 			}
 		}
 	}
 	for m := range staying {
-		delete(leaving, "podmap-"+m)
+		delete(leaving, "matchstep-"+m)
 	}
 	wantRoutes, err := wantedRoutes(group, revisions)
 	if err != nil {

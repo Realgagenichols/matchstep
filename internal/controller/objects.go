@@ -34,8 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
-	"github.com/Realgagenichols/podmap/internal/routing"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
+	"github.com/Realgagenichols/matchstep/internal/routing"
 )
 
 const (
@@ -45,9 +45,9 @@ const (
 	noRevision = "none"
 
 	// These let a revision's snapshot be rebuilt from its Deployments.
-	annotationPort    = "podmap.dev/port"
-	annotationEntry   = "podmap.dev/entry"
-	annotationMembers = "podmap.dev/members"
+	annotationPort    = "matchstep.dev/port"
+	annotationEntry   = "matchstep.dev/entry"
+	annotationMembers = "matchstep.dev/members"
 )
 
 // blockedError is a problem retrying alone cannot fix. Its text is safe to log and show in status.
@@ -68,7 +68,7 @@ func (r *ReleaseGroupReconciler) apply(
 		return err
 	}
 
-	// A blocked release must not stop podmap from looking after what is already running,
+	// A blocked release must not stop matchstep from looking after what is already running,
 	// so remember the block, carry on, and report it at the end.
 	var blocked *blockedError
 	keepGoing := func(err error) bool { return err == nil || errors.As(err, &blocked) }
@@ -130,7 +130,7 @@ func ownedDeployments(
 	return owned, nil
 }
 
-// wantedService is what podmap controls on a Service.
+// wantedService is what matchstep controls on a Service.
 type wantedService struct {
 	labels, selector map[string]string
 	ports            []corev1.ServicePort

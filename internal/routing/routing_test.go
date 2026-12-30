@@ -154,7 +154,7 @@ func TestLeftoverPodsAreRefused(t *testing.T) {
 		in.Group, in.Namespace, in.Release = "shop", "default", "1"
 		for m, vs := range Members(in) {
 			// Even with a customer's cookie passed along.
-			leftover := caller{namespace: "default", group: "shop", revision: "a", cookies: "podmap-shop=1.c.candidate"}
+			leftover := caller{namespace: "default", group: "shop", revision: "a", cookies: "matchstep-shop=1.c.candidate"}
 			if got := answers(t, vs, leftover); !reflect.DeepEqual(got, map[string]int32{"503": 100}) {
 				t.Errorf("%s: leftover pod calling %s gets %v, want 503", name, m, got)
 			}

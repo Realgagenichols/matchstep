@@ -3,19 +3,19 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.16.0
-domain: podmap.dev
+domain: matchstep.dev
 layout:
 - go.kubebuilder.io/v4
-projectName: podmap
-repo: github.com/Realgagenichols/podmap
+projectName: matchstep
+repo: github.com/Realgagenichols/matchstep
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: podmap.dev
+  domain: matchstep.dev
   group: release
   kind: ReleaseGroup
-  path: github.com/Realgagenichols/podmap/api/v1alpha1
+  path: github.com/Realgagenichols/matchstep/api/v1alpha1
   version: v1alpha1
 version: "3"

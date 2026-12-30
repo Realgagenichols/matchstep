@@ -43,8 +43,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
-	"github.com/Realgagenichols/podmap/internal/routing"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
+	"github.com/Realgagenichols/matchstep/internal/routing"
 )
 
 const (
@@ -180,7 +180,7 @@ func (w *world) startController() func() {
 		w.t.Fatal(err)
 	}
 	r := &ReleaseGroupReconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("podmap"), BlockedRetry: 200 * time.Millisecond}
+		Recorder: mgr.GetEventRecorder("matchstep"), BlockedRetry: 200 * time.Millisecond}
 	if err := r.SetupWithManager(mgr); err != nil {
 		w.t.Fatal(err)
 	}

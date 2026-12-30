@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 const (

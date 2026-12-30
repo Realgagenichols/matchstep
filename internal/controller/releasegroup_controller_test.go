@@ -32,7 +32,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
 )
 
 const (
@@ -331,7 +331,7 @@ func TestProgressIsVisible(t *testing.T) {
 	rev := w.install(w.group("shop", "web"))
 
 	raw, err := kubernetes.NewForConfigOrDie(restConfig).RESTClient().Get().
-		AbsPath("/apis/release.podmap.dev/v1alpha1/namespaces", w.ns, "releasegroups").
+		AbsPath("/apis/release.matchstep.dev/v1alpha1/namespaces", w.ns, "releasegroups").
 		SetHeader("Accept", "application/json;as=Table;v=v1;g=meta.k8s.io").DoRaw(t.Context())
 	if err != nil {
 		t.Fatal(err)

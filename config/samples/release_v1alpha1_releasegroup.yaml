@@ -1,4 +1,4 @@
-apiVersion: release.podmap.dev/v1alpha1
+apiVersion: release.matchstep.dev/v1alpha1
 kind: ReleaseGroup
 metadata:
   name: shop

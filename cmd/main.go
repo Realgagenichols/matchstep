@@ -35,8 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
-	"github.com/Realgagenichols/podmap/internal/controller"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
+	"github.com/Realgagenichols/matchstep/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -138,7 +138,7 @@ func main() {
 		Metrics:                metricsServerOptions,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "9321d7cf.podmap.dev",
+		LeaderElectionID:       "9321d7cf.matchstep.dev",
 		// Hand over at once on a planned restart. Otherwise nobody can roll back a bad release until the
 		// lease runs out. This is safe only because main returns as soon as the manager stops.
 		LeaderElectionReleaseOnCancel: true,
@@ -150,14 +150,14 @@ func main() {
 
 	virtualService := schema.GroupKind{Group: "networking.istio.io", Kind: "VirtualService"}
 	if _, err := mgr.GetRESTMapper().RESTMapping(virtualService); err != nil {
-		setupLog.Error(err, "Istio is not installed in this cluster; podmap needs it to route traffic")
+		setupLog.Error(err, "Istio is not installed in this cluster; matchstep needs it to route traffic")
 		os.Exit(1)
 	}
 	if err := (&controller.ReleaseGroupReconciler{
 		Client:   mgr.GetClient(),
 		Live:     mgr.GetAPIReader(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("podmap"),
+		Recorder: mgr.GetEventRecorder("matchstep"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "releasegroup")
 		os.Exit(1)

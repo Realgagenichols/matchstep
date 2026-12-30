@@ -36,10 +36,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	releasev1alpha1 "github.com/Realgagenichols/podmap/api/v1alpha1"
-	"github.com/Realgagenichols/podmap/internal/revision"
-	"github.com/Realgagenichols/podmap/internal/rollout"
-	"github.com/Realgagenichols/podmap/internal/routing"
+	releasev1alpha1 "github.com/Realgagenichols/matchstep/api/v1alpha1"
+	"github.com/Realgagenichols/matchstep/internal/revision"
+	"github.com/Realgagenichols/matchstep/internal/rollout"
+	"github.com/Realgagenichols/matchstep/internal/routing"
 )
 
 const (
@@ -58,9 +58,9 @@ type ReleaseGroupReconciler struct {
 	BlockedRetry time.Duration
 }
 
-// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups,verbs=get;list;watch
-// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=release.podmap.dev,resources=releasegroups/finalizers,verbs=update
+// +kubebuilder:rbac:groups=release.matchstep.dev,resources=releasegroups,verbs=get;list;watch
+// +kubebuilder:rbac:groups=release.matchstep.dev,resources=releasegroups/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=release.matchstep.dev,resources=releasegroups/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list

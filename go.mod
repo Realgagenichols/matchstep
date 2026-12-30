@@ -1,4 +1,4 @@
-module github.com/Realgagenichols/podmap
+module github.com/Realgagenichols/matchstep
 
 go 1.26.0
 

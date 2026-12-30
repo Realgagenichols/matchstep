@@ -22,24 +22,24 @@ import (
 	"time"
 )
 
-// R12: the run fails unless it shows both that plain updates break and that podmap does not.
+// R12: the run fails unless it shows both that plain updates break and that matchstep does not.
 func TestVerdict(t *testing.T) {
 	both := map[string]int{"v1": 10, "v2": 10}
 	broken, clean := stats{Mixed: 5, Versions: both}, stats{Versions: both}
 	for _, tt := range []struct {
-		name          string
-		plain, podmap stats
-		problem       string
+		name             string
+		plain, matchstep stats
+		problem          string
 	}{
 		{"as claimed", broken, clean, ""},
 		{"nothing broke anywhere", clean, clean, "proves nothing"},
 		{"plain only failed for other reasons", stats{Failed: 5, Versions: both}, clean, "proves nothing"},
-		{"podmap mixed", broken, broken, "podmap broke requests"},
-		{"podmap failed", broken, stats{Failed: 1, Versions: both}, "podmap broke requests"},
-		{"podmap never upgraded", broken, stats{Versions: map[string]int{"v1": 10}}, "podmap was not measured"},
-		{"no requests at all", stats{}, stats{}, "podmap was not measured"},
+		{"matchstep mixed", broken, broken, "matchstep broke requests"},
+		{"matchstep failed", broken, stats{Failed: 1, Versions: both}, "matchstep broke requests"},
+		{"matchstep never upgraded", broken, stats{Versions: map[string]int{"v1": 10}}, "matchstep was not measured"},
+		{"no requests at all", stats{}, stats{}, "matchstep was not measured"},
 	} {
-		err := verdict(tt.plain, tt.podmap)
+		err := verdict(tt.plain, tt.matchstep)
 		if (err == nil) != (tt.problem == "") || (err != nil && !strings.Contains(err.Error(), tt.problem)) {
 			t.Errorf("%s: %v, want %q", tt.name, err, tt.problem)
 		}
@@ -59,7 +59,7 @@ func TestLostCountsAreNotAGoodResult(t *testing.T) {
 func TestTable(t *testing.T) {
 	got := table([]*side{
 		{title: "Plain", took: 31 * time.Second, stats: stats{Total: 1234, Mixed: 56, Failed: 7}},
-		{title: "podmap", took: 42 * time.Second, stats: stats{Total: 8901}},
+		{title: "matchstep", took: 42 * time.Second, stats: stats{Total: 8901}},
 	})
 	var lines []string
 	for l := range strings.Lines(got) {
@@ -67,7 +67,7 @@ func TestTable(t *testing.T) {
 	}
 	want := []string{
 		"Requests Broken by version mismatch Failed otherwise Time",
-		"Plain 1234 56 7 31s", "podmap 8901 0 0 42s",
+		"Plain 1234 56 7 31s", "matchstep 8901 0 0 42s",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s", got)
@@ -92,7 +92,7 @@ func TestBothSidesRunTheSameServices(t *testing.T) {
 		}
 		return strings.Join(out, "\n")
 	}
-	if a, b := settings("plain.yaml"), settings("podmap.yaml"); a != b || strings.Count(a, "lifecycle") != 3 {
-		t.Errorf("plain:\n%s\n\npodmap:\n%s", a, b)
+	if a, b := settings("plain.yaml"), settings("matchstep.yaml"); a != b || strings.Count(a, "lifecycle") != 3 {
+		t.Errorf("plain:\n%s\n\nmatchstep:\n%s", a, b)
 	}
 }

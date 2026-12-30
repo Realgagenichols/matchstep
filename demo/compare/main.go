@@ -15,9 +15,9 @@ limitations under the License.
 */
 
 // Command compare upgrades the same three services twice, side by side and under the same load: once as
-// plain rolling updates and once through podmap. The two versions cannot talk to each other.
+// plain rolling updates and once through matchstep. The two versions cannot talk to each other.
 //
-// It exits with an error unless the plain upgrade broke requests and podmap broke none: a comparison in
+// It exits with an error unless the plain upgrade broke requests and matchstep broke none: a comparison in
 // which nothing goes wrong on either side would prove nothing.
 package main
 
@@ -69,7 +69,7 @@ func main() {
 	defer stop()
 	sides := []*side{
 		{title: "Plain rolling update", namespace: "demo-plain", manifest: "plain.yaml", upgraded: deploymentsUpgraded},
-		{title: "podmap", namespace: "demo-podmap", manifest: "podmap.yaml", upgraded: groupUpgraded},
+		{title: "matchstep", namespace: "demo-matchstep", manifest: "matchstep.yaml", upgraded: groupUpgraded},
 	}
 	if err := run(ctx, sides); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -302,9 +302,9 @@ func table(sides []*side) string {
 }
 
 // verdict returns an error unless the run proves the claim.
-func verdict(plain, podmap stats) error {
+func verdict(plain, matchstep stats) error {
 	var errs []error
-	for name, s := range map[string]stats{"plain rolling update": plain, "podmap": podmap} {
+	for name, s := range map[string]stats{"plain rolling update": plain, "matchstep": matchstep} {
 		if s.Versions["v1"] == 0 || s.Versions["v2"] == 0 {
 			errs = append(errs, fmt.Errorf("the %s was not measured on both versions: %v", name, s.Versions))
 		}
@@ -312,8 +312,8 @@ func verdict(plain, podmap stats) error {
 	if plain.Mixed == 0 {
 		errs = append(errs, errors.New("the plain rolling update had no version mismatches, so this run proves nothing"))
 	}
-	if podmap.Mixed+podmap.Failed > 0 {
-		errs = append(errs, fmt.Errorf("podmap broke requests: %s", podmap.Example))
+	if matchstep.Mixed+matchstep.Failed > 0 {
+		errs = append(errs, fmt.Errorf("matchstep broke requests: %s", matchstep.Example))
 	}
 	return errors.Join(errs...)
 }

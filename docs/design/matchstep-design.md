@@ -1,4 +1,4 @@
-# podmap — Design Rationale
+# matchstep — Design Rationale
 
 ## Prior art
 - **Istio** can match on caller labels, but rules are hand-written per service and nothing coordinates the rollout.
@@ -6,7 +6,7 @@
 - **Argo Rollouts** handles one service at a time; grouped promotion is an open request (argo-rollouts #2088).
 - **Google Service Weaver** (archived) had atomic rollouts, but only for apps written in its framework.
 
-podmap's angle: no app changes, one resource, and a measured demonstration.
+matchstep's angle: no app changes, one resource, and a measured demonstration.
 
 ## Decisions
 
@@ -16,13 +16,13 @@ podmap's angle: no app changes, one resource, and a measured demonstration.
 
 **One Service per member per revision, not Istio subsets.** The usual approach puts all versions behind one Service and splits them with DestinationRule subsets. Callers without a proxy ignore subsets and would reach unready candidates. Here the main Service selects only the stable revision, so that caller gets stable too, and there is one kind of Istio object instead of two. The cost is more Services.
 
-**Every live revision is stored in a ControllerRevision.** Rollback depends on the old revision, but the spec only describes the new one. The snapshot lets podmap rebuild and route to a revision the spec no longer mentions. It also outranks the spec for running pods, for example on ports. If a snapshot is lost, it is rebuilt from the revision's Deployments, which carry the port and entry as annotations.
+**Every live revision is stored in a ControllerRevision.** Rollback depends on the old revision, but the spec only describes the new one. The snapshot lets matchstep rebuild and route to a revision the spec no longer mentions. It also outranks the spec for running pods, for example on ports. If a snapshot is lost, it is rebuilt from the revision's Deployments, which carry the port and entry as annotations.
 
 **Holds check the cluster, not the plan.** Every wait counts time only while the live VirtualServices and Services match what status calls for, so a refused change cannot pass for a finished one. Only objects that lead to the stable revision or the candidate count, because waiting for the retiring one could block a rollback forever.
 
 **Every hold restarts while the rules in the cluster are not the intended ones.** Waiting five seconds for propagation means nothing if the update was refused.
 
-**podmap owns the Deployments.** Alternatives were adopting existing Deployments (as Flagger does) or driving several Argo Rollouts. Owning them gives immutable revisions and the smallest state machine. The cost is migration effort for real users, acceptable for a portfolio project.
+**matchstep owns the Deployments.** Alternatives were adopting existing Deployments (as Flagger does) or driving several Argo Rollouts. Owning them gives immutable revisions and the smallest state machine. The cost is migration effort for real users, acceptable for a portfolio project.
 
 **Run two full sets during a rollout.** Scaling both sides gradually risks a few new pods receiving more traffic than they can take. The cost is double capacity during a release. N1 can relax this.
 

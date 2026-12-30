@@ -16,7 +16,7 @@ limitations under the License.
 
 // Package v1alpha1 contains API Schema definitions for the release v1alpha1 API group.
 // +kubebuilder:object:generate=true
-// +groupName=release.podmap.dev
+// +groupName=release.matchstep.dev
 package v1alpha1
 
 import (
@@ -28,7 +28,7 @@ import (
 var (
 	// SchemeGroupVersion is group version used to register these objects.
 	// This name is used by applyconfiguration generators (e.g. controller-gen).
-	SchemeGroupVersion = schema.GroupVersion{Group: "release.podmap.dev", Version: "v1alpha1"}
+	SchemeGroupVersion = schema.GroupVersion{Group: "release.matchstep.dev", Version: "v1alpha1"}
 
 	// GroupVersion is an alias for SchemeGroupVersion, for backward compatibility.
 	GroupVersion = SchemeGroupVersion

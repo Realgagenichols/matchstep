@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: podmap-demo:dev
+          image: matchstep-demo:dev
           imagePullPolicy: Never
           args: [serve]
           env:
@@ -50,7 +50,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: podmap-demo:dev
+          image: matchstep-demo:dev
           imagePullPolicy: Never
           args: [serve]
           env:
@@ -80,7 +80,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: podmap-demo:dev
+          image: matchstep-demo:dev
           imagePullPolicy: Never
           args: [serve]
           env:

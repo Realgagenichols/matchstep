@@ -1,10 +1,10 @@
-# podmap — Specification
+# matchstep — Specification
 
 ## Purpose
 
 **What:** A Kubernetes controller that releases a group of dependent services as one unit, so that during the rollout new pods only call new pods and old pods only call old pods.
 
-**Why:** Teams with dependent services must deploy them in order, because a rolling update briefly mixes versions that may not understand each other. podmap removes the ordering. This is a portfolio project: the bar is a correct, explainable controller with a demo that proves the claim with numbers.
+**Why:** Teams with dependent services must deploy them in order, because a rolling update briefly mixes versions that may not understand each other. matchstep removes the ordering. This is a portfolio project: the bar is a correct, explainable controller with a demo that proves the claim with numbers.
 
 ## Terms
 
@@ -160,11 +160,11 @@ The system SHALL report phase, revisions, weight, per-member readiness and the r
 - THEN phase, stable revision, candidate revision and weight are shown as columns
 
 #### R12: Proof demo
-The project SHALL include a one-command local demo with three services whose v1 and v2 contracts are incompatible. It SHALL run the same upgrade under load as plain rolling updates and through podmap, and print mismatched and failed request counts for each.
+The project SHALL include a one-command local demo with three services whose v1 and v2 contracts are incompatible. It SHALL run the same upgrade under load as plain rolling updates and through matchstep, and print mismatched and failed request counts for each.
 
 ##### Scenario: Comparison
 - WHEN the demo runs
-- THEN the plain rollout reports more than zero mismatches, and podmap reports zero mismatches and zero failed requests
+- THEN the plain rollout reports more than zero mismatches, and matchstep reports zero mismatches and zero failed requests
 
 ### Should Have
 
@@ -189,7 +189,11 @@ The system MAY scale revisions in proportion to traffic instead of running two f
 #### N2: Metric gates
 The system MAY check Prometheus metrics before advancing a step.
 
-### Out of Scope
+### Later
+Candidates for a second version. Nothing here is designed yet.
+- Database changes: tie schema migrations to a release, so a new revision starts only once the schema suits both revisions, and old columns go only after the old revision is gone
+
+### Out of Scope (first version)
 - Building a proxy or mesh; Istio sidecar mode is required
 - Istio ambient mode, Linkerd, multi-cluster
 - Database migrations, queues, and any shared state: both revisions use the same data stores
@@ -224,7 +228,7 @@ The system MAY check Prometheus metrics before advancing a step.
 Phases: `Preparing → Shifting → Draining → Removing → Stable`. A failed, replaced or reverted candidate goes `Shifting → RollingBack → Removing`, or straight to `Removing` if it never had traffic, then to `Failed` or `Stable`.
 
 ### Key Decisions
-See `docs/design/podmap-design.md`.
+See `docs/design/matchstep-design.md`.
 
 ## Test Strategy
 
