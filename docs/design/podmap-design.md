@@ -1,0 +1,34 @@
+# podmap — Design Rationale
+
+## Prior art
+- **Istio** can match on caller labels, but rules are hand-written per service and nothing coordinates the rollout.
+- **OpenKruise Rollouts** has end-to-end canary across services. It is the closest alternative.
+- **Argo Rollouts** handles one service at a time; grouped promotion is an open request (argo-rollouts #2088).
+- **Google Service Weaver** (archived) had atomic rollouts, but only for apps written in its framework.
+
+podmap's angle: no app changes, one resource, and a measured demonstration.
+
+## Decisions
+
+**Build on Istio; do not write a proxy.** Routing is solved. Coordination is the gap.
+
+**Match on the caller's revision label (`sourceLabels`), not a request header.** Headers need every app to forward them. The cost is that affinity breaks through a service outside the group. For `sourceLabels` to apply where a VirtualService lists gateways, `mesh` must be among them.
+
+**podmap owns the Deployments.** Alternatives were adopting existing Deployments (as Flagger does) or driving several Argo Rollouts. Owning them gives immutable revisions and the smallest state machine. The cost is migration effort for real users, acceptable for a portfolio project.
+
+**Run two full sets during a rollout.** Scaling both sides gradually risks a few new pods receiving more traffic than they can take. The cost is double capacity during a release. N1 can relax this.
+
+**A revision covers the whole group.** Changing one service redeploys all members. Wasteful, but it makes "same revision" a single label comparison.
+
+**Split traffic only at the entry.** A split at any later hop would mix versions.
+
+**Pure decision core.** Hashing, phase transitions and route generation take values and return values, so the hard logic is tested without a cluster.
+
+**Go with controller-runtime.** The standard stack for controllers, and what a reviewer in this field expects.
+
+**Sticky cookie pins clients to the candidate only.** Stable clients are re-rolled per request, so a client moves old to new once and never back. The cost: returning clients reach the candidate faster than the weight suggests.
+
+## Main risks
+1. **Istio updates are not instant.** Each proxy receives rules at a different time. R7's ordering and delay reduce the risk; the end-to-end test under load is what checks it.
+2. **Generated rules can look right and route wrong.** Only the kind + Istio test counts as proof of R4.
+3. **A demo that always prints zero proves nothing.** The plain rollout must show mismatches in the same run.

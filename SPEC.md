@@ -1,0 +1,199 @@
+# podmap — Specification
+
+## Purpose
+
+**What:** A Kubernetes controller that releases a group of dependent services as one unit, so that during the rollout new pods only call new pods and old pods only call old pods.
+
+**Why:** Teams with dependent services must deploy them in order, because a rolling update briefly mixes versions that may not understand each other. podmap removes the ordering. This is a portfolio project: the bar is a correct, explainable controller with a demo that proves the claim with numbers.
+
+## Terms
+
+- **Group:** the services declared in one `ReleaseGroup` resource.
+- **Revision:** one immutable version of the *whole group*, identified by a hash of every member's pod template.
+- **Stable / candidate:** the revision currently trusted / the revision being released.
+- **Entry member:** the one member where traffic enters the group and is split between revisions.
+
+## Requirements
+
+### Must Have
+
+#### R1: Declare a group
+The system SHALL provide a namespaced `ReleaseGroup` resource listing members (name, port, replicas, pod template), exactly one entry member, and rollout settings. Invalid resources SHALL be rejected on admission.
+
+##### Scenario: Valid group
+- WHEN a group with three members and one entry member is applied
+- THEN it is accepted and its status reports the computed revision
+
+##### Scenario: Invalid group
+- WHEN a group has duplicate member names, an entry naming no member, or steps that are not strictly increasing and ending at 100
+- THEN the API server rejects it with a message naming the bad field
+
+#### R2: Group revisions
+The system SHALL derive one revision from all member pod templates, and create one Deployment per member per revision, labelled with group, member and revision.
+
+##### Scenario: One member changes
+- GIVEN a stable group
+- WHEN only one member's image changes
+- THEN a single new revision is created containing every member
+
+##### Scenario: Scaling is not a release
+- WHEN only a replica count changes
+- THEN the revision is unchanged and the existing Deployments are scaled
+
+#### R3: First install
+The system SHALL deploy a group with no stable revision directly, sending it all traffic once every member is ready.
+
+##### Scenario: First install
+- GIVEN no stable revision
+- WHEN a group is applied and all members become ready
+- THEN that revision becomes stable without stepping through weights
+
+#### R4: Version-matched routing
+While two revisions exist, a group pod's call to another member SHALL reach only pods of the caller's own revision. Applications SHALL NOT need code changes or header propagation.
+
+##### Scenario: Matched calls
+- GIVEN stable and candidate revisions both receiving traffic
+- WHEN a pod of either revision calls another member
+- THEN only a pod of the same revision answers
+
+##### Scenario: Caller outside the group
+- WHEN a workload outside the group calls a non-entry member during a rollout
+- THEN a stable pod answers
+
+#### R5: Hold traffic until the whole candidate is ready
+The candidate SHALL receive no entry traffic until every member has its full replica count available and its routing rules are in place.
+
+##### Scenario: One slow member
+- GIVEN two of three candidate members are ready
+- WHEN requests arrive
+- THEN all of them are served by stable
+
+##### Scenario: Pods outside the mesh
+- WHEN candidate pods have no Istio proxy
+- THEN the rollout does not shift traffic, and status explains why
+
+#### R6: Stepped traffic shift at the entry
+The system SHALL shift traffic by changing weights at the entry member only, following the configured steps and pause durations.
+
+##### Scenario: Steps
+- GIVEN steps 10, 50, 100
+- WHEN the candidate stays healthy
+- THEN the entry weight takes exactly those values in order
+
+#### R7: Safe route changes
+The system SHALL add routing targets before referencing them, and stop referencing them before removing them, waiting a propagation delay between the two.
+
+##### Scenario: Cleanup order
+- WHEN a rollout completes
+- THEN no routing rule references the old revision before its subset is removed, and its Deployments are deleted only after a drain period
+
+#### R8: Roll back as a unit
+The system SHALL return all traffic to stable and remove every candidate Deployment if the candidate misses its ready deadline or loses availability during the shift. It SHALL NOT retry the failed revision until the spec changes.
+
+##### Scenario: Failure mid-shift
+- GIVEN the candidate has 50% of traffic
+- WHEN any candidate member stays below its desired availability past the tolerance
+- THEN entry weight returns to 100% stable before any candidate pod is deleted
+
+##### Scenario: Never ready
+- WHEN a candidate member never becomes ready
+- THEN the group rolls back and no request was ever served by the candidate
+
+#### R9: Change during a rollout
+If the spec changes mid-rollout, the system SHALL abandon the current candidate before starting the next. At most two revisions SHALL serve traffic at any time. Reverting to the stable spec SHALL act as a manual rollback.
+
+##### Scenario: Superseded candidate
+- GIVEN candidate B is at 50%
+- WHEN revision C is applied
+- THEN traffic returns to stable A, B is removed, and only then C starts
+
+#### R10: Restart safety
+All rollout state SHALL live in the cluster, so that a controller restart at any phase resumes the rollout without a traffic jump.
+
+##### Scenario: Restart mid-shift
+- GIVEN the candidate is at 50%
+- WHEN the controller restarts
+- THEN the weight stays 50% and the rollout continues
+
+#### R11: Visible progress
+The system SHALL report phase, revisions, weight, per-member readiness and the reason for any rollback in status, and emit an Event on each phase change. Logs SHALL be structured and SHALL NOT include pod templates or environment values.
+
+##### Scenario: Reading status
+- WHEN a user runs `kubectl get releasegroup`
+- THEN phase, stable revision, candidate revision and weight are shown as columns
+
+#### R12: Proof demo
+The project SHALL include a one-command local demo with three services whose v1 and v2 contracts are incompatible. It SHALL run the same upgrade under load as plain rolling updates and through podmap, and print mismatched and failed request counts for each.
+
+##### Scenario: Comparison
+- WHEN the demo runs
+- THEN the plain rollout reports more than zero mismatches, and podmap reports zero mismatches and zero failed requests
+
+### Should Have
+
+#### S1: Sticky customers
+A client that has reached the candidate SHOULD keep reaching it for the rest of that rollout, using a cookie set at the entry member.
+
+##### Scenario: No flapping
+- GIVEN a client that keeps cookies and has been served by the candidate
+- WHEN it sends more requests during the rollout
+- THEN the candidate serves all of them, unless a rollback occurs
+
+### Nice to Have
+
+#### N1: Lower surge
+The system MAY scale revisions in proportion to traffic instead of running two full sets.
+
+#### N2: Metric gates
+The system MAY check Prometheus metrics before advancing a step.
+
+### Out of Scope
+- Building a proxy or mesh; Istio sidecar mode is required
+- Istio ambient mode, Linkerd, multi-cluster
+- Database migrations, queues, and any shared state: both revisions use the same data stores
+- Affinity through a service that is not in the group
+- Adopting existing Deployments; StatefulSets, DaemonSets, autoscalers
+- Web UI
+
+## Milestones
+
+- [ ] M1: Group lifecycle without traffic control — R1, R2, R3, R10, R11
+- [ ] M2: Matched routing and safe rollout — R4, R5, R6, R7, R8, R9
+- [ ] M3: Proof demo and polish — R12, S1
+
+## Architecture
+
+### Components
+
+| Module | Responsibility |
+|--------|---------------|
+| `api/v1alpha1` | `ReleaseGroup` types and validation rules |
+| `internal/revision` | Pure: pod templates → revision hash |
+| `internal/rollout` | Pure state machine: observed state + clock → next phase and weight |
+| `internal/routing` | Pure: revisions + weight → Istio VirtualService and DestinationRule |
+| `internal/controller` | Observes the cluster, calls the pure packages, applies the result |
+| `demo/` | Three small services, load generator, comparison script |
+
+### Data Flow
+1. Input: a `ReleaseGroup` is applied or an owned object changes
+2. Processing: observe → decide next phase → build desired objects → apply
+3. Output: Deployments, Services, Istio rules, status and Events
+
+Phases: `Preparing → Shifting → Draining → Stable`, with `RollingBack → Failed` reachable from Preparing and Shifting.
+
+### Key Decisions
+See `docs/design/podmap-design.md`.
+
+## Test Strategy
+
+### Scenario Coverage
+- [ ] R1, R2, R3, R10, R11 → unit tests and envtest (real API server, no cluster)
+- [ ] R5–R9 → table tests on the state machine with a fake clock, plus envtest
+- [ ] R4, R5, R6, R8, S1 → end-to-end on kind with real Istio; generated YAML alone does not prove routing
+- [ ] R12 → the demo itself; the plain rollout is the control that proves the detector works
+
+### Acceptance Criteria
+- [ ] All scenario tests pass
+- [ ] `go vet` and `golangci-lint` report 0 errors
+- [ ] All **R** requirements checked off
+- [ ] Demo runs from a clean checkout with one command
